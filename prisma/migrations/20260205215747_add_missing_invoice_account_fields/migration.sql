@@ -1,0 +1,7 @@
+-- AlterTable
+ALTER TABLE "Account" ADD COLUMN     "balance" DECIMAL(19,4) NOT NULL DEFAULT 0;
+
+-- AlterTable
+ALTER TABLE "Invoice" ADD COLUMN     "paidAmount" DECIMAL(19,4) NOT NULL DEFAULT 0,
+ADD COLUMN     "remainingBalance" DECIMAL(19,4) NOT NULL DEFAULT 0,
+ADD COLUMN     "status" TEXT NOT NULL DEFAULT 'UNPAID';

@@ -1,0 +1,540 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ContactType {
+  CUSTOMER
+  VENDOR
+  BOTH
+}
+
+enum InvoiceType {
+  SALE
+  PURCHASE
+}
+
+enum PaymentStatus {
+  PAID
+  UNPAID
+  CANCELLED
+  PARTIAL
+}
+
+enum MovementType {
+  IN
+  OUT
+}
+
+enum MovementStatus {
+  ACTIVE
+  CANCELLED
+  REVERSAL
+}
+
+enum OfferStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  CONVERTED
+  EXPIRED
+  CANCELLED // YENİ: Faturalaşıp sonradan iptal edilenler için
+}
+
+enum ExpenseCategory {
+  RENT
+  BILLS
+  FOOD
+  TRANSPORT
+  OTHER
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  LEFT
+}
+
+model Contact {
+  id                 String              @id @default(cuid())
+  name               String
+  type               ContactType         @default(CUSTOMER)
+  taxId              String?
+  taxOffice          String?
+  address            String?
+  city               String? // İl
+  district           String? // İlçe
+  phone              String?
+  email              String?
+  openingBalance     Decimal             @default(0) @db.Decimal(19, 4)
+  currentBalance     Decimal             @default(0) @db.Decimal(19, 4) // TRANSACTİONAL BAKİYE (Fatura ve Ödemelerle Değişir)
+  invoices           Invoice[]
+  offers             Offer[]
+  financialMovements FinancialMovement[]
+  stockMovements     StockMovement[]
+  discountPresets    DiscountPreset[]    @relation("DiscountPresets")
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+}
+
+model Product {
+  id                 String              @id @default(cuid())
+  sku                String              @unique
+  barcode            String?             @unique
+  name               String
+  description        String?
+  unit               String              @default("Adet") // Adet, Kg, Saat, Koli
+  purchasePrice      Decimal?            @db.Decimal(19, 4)
+  sellingPrice       Decimal             @db.Decimal(19, 4)
+  taxRate            Decimal             @db.Decimal(5, 2)
+  items              InvoiceItem[]
+  offerItems         OfferItem[]
+  stockMovements     StockMovement[]
+  stockTransferItems StockTransferItem[]
+  priceListItems     PriceListItem[]
+  warehouseStocks    WarehouseStock[]
+  stock              Decimal             @default(0) @db.Decimal(19, 4)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+}
+
+model Warehouse {
+  id             String           @id @default(cuid())
+  name           String
+  address        String?
+  stockMovements StockMovement[]
+  invoiceItems   InvoiceItem[]
+  stocks         WarehouseStock[]
+  transfersFrom  StockTransfer[]  @relation("SourceWarehouse")
+  transfersTo    StockTransfer[]  @relation("TargetWarehouse")
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+}
+
+model Account {
+  id                 String              @id @default(cuid())
+  name               String
+  type               String // e.g., "CASH", "BANK"
+  currency           String              @default("TRY")
+  balance            Decimal             @default(0) @db.Decimal(19, 4)
+  financialMovements FinancialMovement[]
+  expenses           Expense[]
+  salaryPayments     SalaryPayment[]
+  invoicePayments    Invoice[]           @relation("InvoiceAccount")
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+}
+
+model Expense {
+  id            String          @id @default(cuid())
+  description   String
+  amount        Decimal         @db.Decimal(19, 4)
+  date          DateTime        @default(now())
+  category      ExpenseCategory @default(OTHER)
+  paymentMethod String? // Cash, Bank Transfer, etc.
+  receiptImage  String? // Optional file path
+  accountId     String
+  account       Account         @relation(fields: [accountId], references: [id])
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+}
+
+model Employee {
+  id             String          @id @default(cuid())
+  name           String
+  position       String
+  salary         Decimal         @db.Decimal(19, 4)
+  iban           String?
+  startDate      DateTime
+  endDate        DateTime? // null = currently employed
+  status         EmployeeStatus  @default(ACTIVE)
+  icon           String?         @default("user")
+  salaryPayments SalaryPayment[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model SalaryPayment {
+  id          String   @id @default(cuid())
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id])
+  amount      Decimal  @db.Decimal(19, 4)
+  paymentDate DateTime @default(now())
+  period      String // e.g., "2024-01" or "Ocak 2024"
+  accountId   String
+  account     Account  @relation(fields: [accountId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Invoice {
+  id            String        @id @default(cuid())
+  invoiceNumber String        @unique
+  date          DateTime      @default(now())
+  dueDate       DateTime?
+  type          InvoiceType
+  contactId     String
+  contact       Contact       @relation(fields: [contactId], references: [id])
+  currency      String        @default("TRY")
+  title         String? // Carried over from Offer
+  paymentTerms  String? // Carried over from Offer
+  notes         String?       @db.Text
+  items         InvoiceItem[]
+  subTotal      Decimal       @db.Decimal(19, 4)
+  taxTotal      Decimal       @db.Decimal(19, 4)
+  grandTotal    Decimal       @db.Decimal(19, 4)
+
+  // Discounts & Withholding
+  discount1     Float?  @default(0)
+  discount1Type String  @default("PERCENT") // PERCENT | AMOUNT
+  discount2     Float?  @default(0)
+  discount2Type String  @default("PERCENT")
+  discount3     Float?  @default(0)
+  discount3Type String  @default("PERCENT")
+  discountTotal Decimal @default(0) @db.Decimal(19, 4)
+
+  withholdingRate   Float?  @default(0)
+  withholdingAmount Decimal @default(0) @db.Decimal(19, 4)
+
+  status           PaymentStatus @default(UNPAID)
+  accountId        String?
+  account          Account?      @relation("InvoiceAccount", fields: [accountId], references: [id])
+  paidAmount       Decimal       @default(0) @db.Decimal(19, 4)
+  remainingBalance Decimal @default(0) @db.Decimal(19, 4)
+
+  financialMovements FinancialMovement[]
+  stockMovements     StockMovement[]
+
+  // FATURA SINIFLANDIRMA
+  salesCategoryId String?
+  salesCategory   Category? @relation("InvoiceSalesCategory", fields: [salesCategoryId], references: [id])
+  personnelId     String?
+  personnel       Category? @relation("InvoicePersonnel", fields: [personnelId], references: [id])
+
+  // TEKLİF BAĞLANTISI
+  offerId String? @unique
+  offer   Offer?  @relation("OfferToInvoice")
+
+  // EK BİLGİLER VE KONFİGÜRASYON
+  eInvoiceSeries   String?
+  eInvoiceSequence String?
+  orderNo          String?
+  orderDate        DateTime?
+  stockStatus      String    @default("FULL") // FULL, NONE, PARTIAL
+  priceListId      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model InvoiceItem {
+  id          String  @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product @relation(fields: [productId], references: [id])
+  quantity    Decimal @db.Decimal(19, 4)
+  unitPrice   Decimal @db.Decimal(19, 4)
+  taxRate     Decimal @db.Decimal(5, 2)
+  taxAmount   Decimal @db.Decimal(19, 4)
+  totalAmount Decimal @db.Decimal(19, 4)
+
+  // Line Item Discounts (Cascading)
+  discount1     Float? @default(0)
+  discount1Type String @default("PERCENT") // PERCENT | AMOUNT
+  discount2     Float? @default(0)
+  discount2Type String @default("PERCENT")
+  discount3     Float? @default(0)
+  discount3Type String @default("PERCENT")
+
+  // Line Item Withholding
+  withholdingRate Float? @default(0)
+
+  // Tax & Description (Yeni)
+  description String?
+  otv         Float?  @default(0)
+  otvType     String  @default("PERCENT") // PERCENT | AMOUNT
+  oiv         Float?  @default(0)
+  oivType     String  @default("PERCENT") // PERCENT | AMOUNT
+
+  warehouseId String?
+  warehouse   Warehouse? @relation(fields: [warehouseId], references: [id])
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+}
+
+model FinancialMovement {
+  id          String       @id @default(cuid())
+  date        DateTime       @default(now())
+  amount      Decimal        @db.Decimal(19, 4)
+  type        MovementType
+  status      MovementStatus @default(ACTIVE)
+  contactId   String?
+  contact     Contact?       @relation(fields: [contactId], references: [id])
+  accountId   String?
+  account     Account?       @relation(fields: [accountId], references: [id])
+  invoiceId   String?
+  invoice     Invoice?       @relation(fields: [invoiceId], references: [id])
+  description String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+}
+
+enum StockMovementType {
+  IN
+  OUT
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  TRANSFER_IN
+  TRANSFER_OUT
+  OPENING
+}
+
+model Settings {
+  id          String   @id @default(cuid())
+  companyName String   @default("Şirket Adı")
+  email       String?
+  phone       String?
+  address     String?
+  taxId       String?
+  taxOffice   String?
+  logoUrl     String?
+  currency    String   @default("TRY")
+  updatedAt   DateTime @updatedAt
+}
+
+model StockMovement {
+  id              String            @id @default(cuid())
+  date            DateTime          @default(now())
+  quantity        Decimal           @db.Decimal(19, 4)
+  type            StockMovementType
+  productId       String
+  product         Product           @relation(fields: [productId], references: [id])
+  warehouseId     String
+  warehouse       Warehouse         @relation(fields: [warehouseId], references: [id])
+  contactId       String?
+  contact         Contact?          @relation(fields: [contactId], references: [id])
+  invoiceId       String?
+  invoice         Invoice?          @relation(fields: [invoiceId], references: [id])
+  description     String?
+  stockTransferId String?
+  stockTransfer   StockTransfer?    @relation(fields: [stockTransferId], references: [id])
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+}
+
+model Offer {
+  id           String      @id @default(cuid())
+  offerNumber  String      @unique
+  title        String? // Optional offer title/name
+  contactId    String
+  contact      Contact     @relation(fields: [contactId], references: [id])
+  date         DateTime    @default(now())
+  validUntil   DateTime // Offer expiration date
+  dueDate      DateTime? // Payment due date (when paymentTerms is 'custom')
+  status       OfferStatus @default(DRAFT)
+  currency     String      @default("TRY")
+  paymentTerms String      @default("0") // 0=Cash, 7/15/30=Days, custom=Custom Date, uncertain=Uncertain
+  priceListId  String? // Optional reference to price list used
+  subTotal     Decimal     @db.Decimal(19, 4)
+  taxTotal     Decimal     @db.Decimal(19, 4)
+  grandTotal   Decimal     @db.Decimal(19, 4)
+
+  // Discounts & Withholding
+  discount1     Float?  @default(0)
+  discount1Type String  @default("PERCENT") // PERCENT | AMOUNT
+  discount2     Float?  @default(0)
+  discount2Type String  @default("PERCENT")
+  discount3     Float?  @default(0)
+  discount3Type String  @default("PERCENT")
+  discountTotal Decimal @default(0) @db.Decimal(19, 4)
+
+  withholdingRate   Float?  @default(0)
+  withholdingAmount Decimal @default(0) @db.Decimal(19, 4)
+
+  generalDiscount     Float? @default(0)
+  generalDiscountType String @default("PERCENT") // "PERCENT" | "AMOUNT"
+
+  tevkifatRate   Int?    @default(0) // 0=Yok, 2, 3, 4, 5, 7, 9, 10=Tümü
+  tevkifatAmount Decimal @default(0) @db.Decimal(19, 4)
+
+  notes              String?
+  items              OfferItem[]
+  convertedInvoiceId String?     @unique // Track which invoice this became
+  convertedInvoice   Invoice?    @relation("OfferToInvoice", fields: [convertedInvoiceId], references: [id])
+
+  // TEKLİF SINIFLANDIRMA
+  salesCategoryId String?
+  salesCategory   Category? @relation("OfferSalesCategory", fields: [salesCategoryId], references: [id])
+  personnelId     String?
+  personnel       Category? @relation("OfferPersonnel", fields: [personnelId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model OfferItem {
+  id          String  @id @default(cuid())
+  offerId     String
+  offer       Offer   @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product @relation(fields: [productId], references: [id])
+  quantity    Decimal @db.Decimal(19, 4)
+  unitPrice   Decimal @db.Decimal(19, 4)
+  taxRate     Decimal @db.Decimal(5, 2)
+  taxAmount   Decimal @db.Decimal(19, 4)
+  totalAmount Decimal @db.Decimal(19, 4)
+
+  // Line Item Discounts (Cascading)
+  discount1     Float? @default(0)
+  discount1Type String @default("PERCENT") // PERCENT | AMOUNT
+  discount2     Float? @default(0)
+  discount2Type String @default("PERCENT")
+  discount3     Float? @default(0)
+  discount3Type String @default("PERCENT")
+
+  // Line Item Withholding
+  withholdingRate Float? @default(0)
+
+  // Tax & Description (Yeni eklenen derin alanlar)
+  description String?
+  otv         Float?  @default(0)
+  otvType     String  @default("PERCENT") // PERCENT | AMOUNT
+  oiv         Float?  @default(0)
+  oivType     String  @default("PERCENT") // PERCENT | AMOUNT
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum PriceListType {
+  FIXED
+  DYNAMIC
+}
+
+model PriceList {
+  id             String          @id @default(cuid())
+  name           String
+  type           PriceListType   @default(FIXED)
+  adjustmentRate Decimal?        @db.Decimal(19, 4)
+  isDefault      Boolean         @default(false)
+  isActive       Boolean         @default(true)
+  items          PriceListItem[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model PriceListItem {
+  id          String    @id @default(cuid())
+  priceListId String
+  priceList   PriceList @relation(fields: [priceListId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  price       Decimal   @db.Decimal(19, 4)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([priceListId, productId])
+}
+
+model DiscountPreset {
+  id          String   @id @default(cuid())
+  name        String                      // Örn: "Yıllık Anlaşma", "Sezonluk %10"
+  percentage  Decimal  @db.Decimal(5, 2) // 1. İskonto: Örn: 10.00 = %10
+  percentage2 Decimal? @db.Decimal(5, 2) // 2. İskonto (zincirleme): Örn: 5.00 = %5
+  percentage3 Decimal? @db.Decimal(5, 2) // 3. İskonto (zincirleme): Örn: 2.00 = %2
+  isDefault   Boolean  @default(false)   // Tedarikçi seçildiğinde otomatik uygulanacak mı?
+  contactId   String?                    // Tedarikçiye özel (null = genel)
+  contact     Contact? @relation("DiscountPresets", fields: [contactId], references: [id], onDelete: SetNull)
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+
+model StockTransfer {
+  id                String              @id @default(cuid())
+  date              DateTime            @default(now())
+  sourceWarehouseId String
+  sourceWarehouse   Warehouse           @relation("SourceWarehouse", fields: [sourceWarehouseId], references: [id])
+  targetWarehouseId String
+  targetWarehouse   Warehouse           @relation("TargetWarehouse", fields: [targetWarehouseId], references: [id])
+  items             StockTransferItem[]
+  stockMovements    StockMovement[]
+  description       String?
+  status            String              @default("COMPLETED") // COMPLETED, PENDING
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+}
+
+model StockTransferItem {
+  id         String        @id @default(cuid())
+  transferId String
+  transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product       @relation(fields: [productId], references: [id])
+  quantity   Decimal       @db.Decimal(19, 4)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+}
+
+model WarehouseStock {
+  id          String    @id @default(cuid())
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id])
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id])
+  quantity    Decimal   @default(0) @db.Decimal(19, 4)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([productId, warehouseId])
+}
+
+// Kategori Tipleri (User'ın istediği 4 ana çatı)
+enum CategoryType {
+  SALE // Satış Kategorileri (Örn: Perakende, Toptan)
+  EXPENSE // Alış/Gider Kategorileri (Örn: Kira, Yemek, Hammadde)
+  EMPLOYEE // Çalışanlar (Raporlama için etiket olarak)
+  CITY // Şehir/Bölge Kategorileri
+  PRODUCT // Ürün Kategorileri
+  BRAND // Markalar
+}
+
+model Category {
+  id          String       @id @default(cuid())
+  name        String // Kategori Adı
+  type        CategoryType // Hangi çatıya ait olduğu
+  icon        String?      @default("tag")
+  color       String? // UI için renk kodu (Örn: #ef4444)
+  description String? // Opsiyonel açıklama
+
+  // TERS İLİŞKİLER
+  invoicesAsSalesCategory Invoice[] @relation("InvoiceSalesCategory")
+  invoicesAsPersonnel     Invoice[] @relation("InvoicePersonnel")
+  offersAsSalesCategory   Offer[]   @relation("OfferSalesCategory")
+  offersAsPersonnel       Offer[]   @relation("OfferPersonnel")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([name, type]) // Aynı tipte aynı isimle kategori olamaz
+}
+
+model DocumentSetting {
+  id          String   @id @default(cuid())
+  type        String   @unique // "INVOICE" veya "OFFER"
+  prefix      String   @default("FAT") // Veya TEK
+  sequence    Int      @default(0) // Sayaç 0'dan başlar, ilk kayıtta 1 olur.
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
