@@ -23,7 +23,7 @@ interface Personnel {
     icon?: string | null;
 }
 
-interface EditableOfferPersonnelProps {
+interface EditablePersonnelProps {
     offerId: string;
     currentPersonnel?: Personnel | null;
     personnelList: Personnel[];
@@ -31,7 +31,7 @@ interface EditableOfferPersonnelProps {
 
 // --- Component ---
 
-export function EditableOfferPersonnel({ offerId, currentPersonnel, personnelList }: EditableOfferPersonnelProps) {
+export function EditablePersonnel({ offerId, currentPersonnel, personnelList }: EditablePersonnelProps) {
     const [isPending, startTransition] = useTransition();
 
     const [optimisticPersonnel, applyOptimisticUpdate] = useOptimistic(
@@ -43,13 +43,14 @@ export function EditableOfferPersonnel({ offerId, currentPersonnel, personnelLis
         const next = selectedId ? (personnelList.find((p) => p.id === selectedId) ?? null) : null;
 
         startTransition(async () => {
+            // Optimistic update
             applyOptimisticUpdate(next);
             const result = await updateOfferPersonnel(offerId, selectedId);
 
             if (!result.success) {
                 toast.error(result.error ?? "Sorumlu güncellenemedi.");
             } else {
-                toast.success(result.message ?? "Teklif sorumlusu güncellendi.");
+                toast.success(result.message ?? "Sorumlu güncellendi.");
             }
         });
     };

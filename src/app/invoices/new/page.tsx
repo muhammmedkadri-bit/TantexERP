@@ -92,6 +92,10 @@ export default async function NewInvoicePage({ searchParams }: { searchParams: P
                 // faturayı oluştururken sıradaki "FAT-2026..." formatlı numarayı otomatik atayacak.
                 invoiceNumber: "",
 
+                // Kategori ve Personel (Zod için Çok Kritik!)
+                salesCategoryId: (offer as any).salesCategoryId || "",
+                personnelId: (offer as any).personnelId || "",
+
                 // 4. KURAL: Alt toplamlar, Genel İskonto ve Stopajlar
                 generalDiscount: offer.generalDiscount || "",
                 generalDiscountType: offer.generalDiscountType || "PERCENT",

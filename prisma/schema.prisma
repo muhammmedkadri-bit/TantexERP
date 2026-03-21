@@ -111,6 +111,7 @@ model Warehouse {
   id             String           @id @default(cuid())
   name           String
   address        String?
+  isDefault      Boolean          @default(false)
   stockMovements StockMovement[]
   invoiceItems   InvoiceItem[]
   stocks         WarehouseStock[]
@@ -205,6 +206,12 @@ model Invoice {
   withholdingRate   Float?  @default(0)
   withholdingAmount Decimal @default(0) @db.Decimal(19, 4)
 
+  generalDiscount     Float?  @default(0)
+  generalDiscountType String  @default("PERCENT") // "PERCENT" | "AMOUNT"
+
+  tevkifatRate   Int?    @default(0) // 0=Yok, 2, 3, 4, 5, 7, 9, 10=Tümü
+  tevkifatAmount Decimal @default(0) @db.Decimal(19, 4)
+
   status           PaymentStatus @default(UNPAID)
   accountId        String?
   account          Account?      @relation("InvoiceAccount", fields: [accountId], references: [id])
@@ -280,8 +287,8 @@ model FinancialMovement {
   status      MovementStatus @default(ACTIVE)
   contactId   String?
   contact     Contact?       @relation(fields: [contactId], references: [id])
-  accountId   String?
-  account     Account?       @relation(fields: [accountId], references: [id])
+  accountId   String
+  account     Account        @relation(fields: [accountId], references: [id])
   invoiceId   String?
   invoice     Invoice?       @relation(fields: [invoiceId], references: [id])
   description String?

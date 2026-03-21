@@ -25,8 +25,31 @@ export interface CalculationParams {
     tevkifatRate: number | "";
 }
 
+// Vergi dökümü satırı (KDV, ÖTV, ÖİV)
+export interface TaxDetail {
+    rate: number;
+    type: "PERCENT" | "AMOUNT";
+    amount: number;
+}
+
 // Yuvarlama yardımcısı (2 ondalık)
 export const r2 = (n: number) => Math.round(n * 100) / 100;
+
+// Birim fiyatları standart formata çeviren yardımcı (varsayılan 2 hane, ancak uzunsa korur)
+export const formatUnitPrice = (value: number | string | undefined | null): string => {
+    if (value === undefined || value === null || value === "") return "";
+    const num = typeof value === "string" ? parseFloat(value.replace(",", ".")) : value;
+    if (isNaN(num)) return "";
+    
+    const str = num.toString();
+    const parts = str.split(".");
+    
+    if (parts.length > 1 && parts[1].length > 2) {
+        return `${parts[0]},${parts[1]}`;
+    }
+    
+    return num.toFixed(2).replace(".", ",");
+};
 
 // Satır iskonto yardımcısı
 export const applyDiscount = (amount: number, value: number | "" | undefined, type: "PERCENT" | "AMOUNT" | undefined): number => {
@@ -36,16 +59,34 @@ export const applyDiscount = (amount: number, value: number | "" | undefined, ty
     return Math.max(0, amount - deduction);
 };
 
-export const calculateDocumentTotals = (params: CalculationParams) => {
-    let grossSubtotal = 0;      // Toplam ham tutar (iskonto öncesi)
-    let totalLineDiscount = 0;  // Toplam satır iskontosu
-    let totalOtvAmount = 0;     // Toplam ÖTV
-    let totalOivAmount = 0;     // Toplam ÖİV
+// Map accumulator helper: toplam tutara ekle
+const addToMap = (map: Map<string, TaxDetail>, key: string, rate: number, type: "PERCENT" | "AMOUNT", amount: number) => {
+    if (!map.has(key)) {
+        map.set(key, { rate, type, amount: 0 });
+    }
+    map.get(key)!.amount += amount;
+};
+
+export const calculateDocumentTotals = (params: CalculationParams & {
+    generalDiscount2?: number | "";
+    generalDiscount2Type?: "PERCENT" | "AMOUNT";
+    generalDiscount3?: number | "";
+    generalDiscount3Type?: "PERCENT" | "AMOUNT";
+}) => {
+    let rawSubTotal = 0;        // Tamamen hamliste fiyatı toplamı (hiçbir iskonto düşülmeden)
+    let totalLineDiscount = 0;  // Satır iskontoları toplamı
     let subtotalAfterLineDiscounts = 0;
 
-    // ─── AŞAMA 1: Satır Bazlı Hesaplama (Yasal Vergi Matrahı Sırası) ───────────
-    // Sıra: Ara Toplam → İskontolar → ÖTV → KDV Matrahı → KDV → ÖİV → Satır Toplamı
-    const itemNets: { net: number; taxRate: number; otvAmount: number; oivAmount: number }[] = [];
+    // ─── AŞAMA 1: Satır Bazlı Ham Hesaplama ve Diziye Kaydetme (DRY) ───
+    const processedItems: {
+        rawBase: number;
+        itemDiscountedBase: number;
+        taxRate: number;
+        otvVal: number;
+        otvType: "PERCENT" | "AMOUNT";
+        oivVal: number;
+        oivType: "PERCENT" | "AMOUNT";
+    }[] = [];
 
     params.items.forEach((item) => {
         const qty = parseFloat(item.quantity?.toString() || "0");
@@ -54,9 +95,9 @@ export const calculateDocumentTotals = (params: CalculationParams) => {
 
         // 1. Ara Toplam (Miktar × Birim Fiyat)
         const baseAmount = qty * price;
-        grossSubtotal += baseAmount;
+        rawSubTotal += baseAmount;
 
-        // 2. Satır İskontoları (Zincirleme)
+        // 2. Satır İskontoları (Zincirleme / Cascading)
         let netAfterDiscount = baseAmount;
         netAfterDiscount = applyDiscount(netAfterDiscount, item.discount1, item.discount1Type);
         netAfterDiscount = applyDiscount(netAfterDiscount, item.discount2, item.discount2Type);
@@ -65,79 +106,122 @@ export const calculateDocumentTotals = (params: CalculationParams) => {
         totalLineDiscount += baseAmount - netAfterDiscount;
         subtotalAfterLineDiscounts += netAfterDiscount;
 
-        // 3. ÖTV Tutarı (İskonto sonrası matrah üzerinden)
-        const otvVal = parseFloat(item.otv?.toString() || "0");
-        const otvAmount = otvVal > 0
-            ? (item.otvType === "AMOUNT" ? otvVal : netAfterDiscount * (otvVal / 100))
-            : 0;
-
-        // 4. KDV Matrahı = Ara Toplam (iskonto sonrası) + ÖTV
-        const vatBase = netAfterDiscount + otvAmount;
-
-        // 5. ÖİV Tutarı (KDV Matrahı üzerinden)
-        const oivVal = parseFloat(item.oiv?.toString() || "0");
-        const oivAmount = oivVal > 0
-            ? (item.oivType === "AMOUNT" ? oivVal : vatBase * (oivVal / 100))
-            : 0;
-
-        totalOtvAmount += otvAmount;
-        totalOivAmount += oivAmount;
-
-        itemNets.push({ net: netAfterDiscount, taxRate, otvAmount, oivAmount });
+        processedItems.push({
+            rawBase: baseAmount,
+            itemDiscountedBase: netAfterDiscount,
+            taxRate,
+            otvVal: parseFloat(item.otv?.toString() || "0"),
+            otvType: item.otvType || "PERCENT",
+            oivVal: parseFloat(item.oiv?.toString() || "0"),
+            oivType: item.oivType || "PERCENT",
+        });
     });
 
-    // ─── AŞAMA 2: Genel İskonto (Ara Toplam Üzerinden) ──────────────────────────
-    const gDiscVal = parseFloat(params.generalDiscount?.toString() || "0");
-    const gDiscType = params.generalDiscountType || "PERCENT";
-    let generalDiscountAmount = 0;
+    // ─── AŞAMA 2: Fatura Altı İskonto (Zincirleme / Cascading) ─────────
+    let currentSubTotal = subtotalAfterLineDiscounts;
 
-    if (gDiscVal > 0) {
-        generalDiscountAmount = gDiscType === "AMOUNT"
-            ? gDiscVal
-            : subtotalAfterLineDiscounts * (Math.min(gDiscVal, 100) / 100);
+    currentSubTotal = applyDiscount(currentSubTotal, params.generalDiscount, params.generalDiscountType || "PERCENT");
+    if (params.generalDiscount2 !== undefined) {
+        currentSubTotal = applyDiscount(currentSubTotal, params.generalDiscount2, params.generalDiscount2Type || "PERCENT");
     }
-    generalDiscountAmount = Math.min(generalDiscountAmount, subtotalAfterLineDiscounts);
+    if (params.generalDiscount3 !== undefined) {
+        currentSubTotal = applyDiscount(currentSubTotal, params.generalDiscount3, params.generalDiscount3Type || "PERCENT");
+    }
 
-    // ─── AŞAMA 3: KDV + ÖTV + ÖİV Hesaplama (Oransal Dağıtım) ─────────────────
-    let vatTotal = 0;
-    let netSubtotal = 0;
-    const discountRatio = subtotalAfterLineDiscounts > 0
-        ? (generalDiscountAmount / subtotalAfterLineDiscounts)
-        : 0;
+    const invoiceDiscount = subtotalAfterLineDiscounts - currentSubTotal;
 
-    itemNets.forEach(item => {
-        // Genel indirim oranı satır bazında dağıtılır
-        const finalItemNet = item.net * (1 - discountRatio);
-        const finalOtvAmount = item.otvAmount * (1 - discountRatio);
-        const finalOivAmount = item.oivAmount * (1 - discountRatio);
-        const finalVatBase = finalItemNet + finalOtvAmount;
+    // Orantısal Dağıtım Çarpanı
+    const discountMultiplier = subtotalAfterLineDiscounts > 0
+        ? currentSubTotal / subtotalAfterLineDiscounts
+        : 1;
 
-        netSubtotal += finalItemNet;
-        vatTotal += finalVatBase * (item.taxRate / 100);
-        totalOtvAmount += finalOtvAmount - item.otvAmount; // adjust for discount ratio
-        totalOivAmount += finalOivAmount - item.oivAmount;
+    // ─── AŞAMA 3: Nihai Matrah ve Vergi Hesaplama (Orantısal Dağıtım) ──
+    // Breakdown haritaları: key = "<rate>_<type>"
+    const taxMap = new Map<string, TaxDetail>();
+    const otvMap = new Map<string, TaxDetail>();
+    const oivMap = new Map<string, TaxDetail>();
+
+    let finalNetTaxBase = 0;
+    let totalOtvAmount = 0;
+    let totalVatAmount = 0;
+    let totalOivAmount = 0;
+
+    processedItems.forEach(item => {
+        // 1. Satırın iskontolu tutarını fatura altı iskonto çarpanıyla azalt (Nihai Kalem Matrahı)
+        const finalItemBase = item.itemDiscountedBase * discountMultiplier;
+        finalNetTaxBase += finalItemBase;
+
+        // 2. ÖTV Hesaplaması
+        const otvAmount = item.otvVal > 0
+            ? (item.otvType === "AMOUNT" ? item.otvVal : finalItemBase * (item.otvVal / 100))
+            : 0;
+        totalOtvAmount += otvAmount;
+        if (otvAmount > 0) {
+            const otvKey = `${item.otvVal}_${item.otvType}`;
+            addToMap(otvMap, otvKey, item.otvVal, item.otvType, otvAmount);
+        }
+
+        // 3. KDV Matrahı = Nihai Ara Toplam + ÖTV
+        const vatBase = finalItemBase + otvAmount;
+
+        // 4. KDV Tutarı (orana göre grupla)
+        const vatAmount = vatBase * (item.taxRate / 100);
+        totalVatAmount += vatAmount;
+        if (vatAmount > 0 && item.taxRate > 0) {
+            const taxKey = `${item.taxRate}_PERCENT`;
+            addToMap(taxMap, taxKey, item.taxRate, "PERCENT", vatAmount);
+        }
+
+        // 5. ÖİV Tutarı (KDV Matrahı = vatBase üzerinden)
+        const oivAmount = item.oivVal > 0
+            ? (item.oivType === "AMOUNT" ? item.oivVal : vatBase * (item.oivVal / 100))
+            : 0;
+        totalOivAmount += oivAmount;
+        if (oivAmount > 0) {
+            const oivKey = `${item.oivVal}_${item.oivType}`;
+            addToMap(oivMap, oivKey, item.oivVal, item.oivType, oivAmount);
+        }
     });
 
-    // ─── AŞAMA 4: Stopaj & Tevkifat ─────────────────────────────────────────────
+    // Map → Düzgün sıralı dizi (rate artan sıra)
+    const taxDetails: TaxDetail[] = Array.from(taxMap.values())
+        .map(d => ({ ...d, amount: r2(d.amount) }))
+        .sort((a, b) => a.rate - b.rate);
+    const otvDetails: TaxDetail[] = Array.from(otvMap.values())
+        .map(d => ({ ...d, amount: r2(d.amount) }))
+        .sort((a, b) => a.rate - b.rate);
+    const oivDetails: TaxDetail[] = Array.from(oivMap.values())
+        .map(d => ({ ...d, amount: r2(d.amount) }))
+        .sort((a, b) => a.rate - b.rate);
+
+    // ─── AŞAMA 4: Stopaj & Tevkifat (Global Vergi Kesintileri) ────────
     const wRate = parseFloat(params.withholdingRate?.toString() || "0");
-    const withholdingAmount = netSubtotal * (wRate / 100);
+    const withholdingAmount = finalNetTaxBase * (wRate / 100);
 
     const tRate = parseInt(params.tevkifatRate?.toString() || "0", 10);
-    const tevkifatAmount = vatTotal * (tRate / 10);
+    // Tevkifat sadece KDV üzerinden hesaplanır
+    const tevkifatAmount = totalVatAmount * (tRate / 10);
 
-    // Genel Toplam = Net Matrah + ÖTV + KDV + ÖİV - Stopaj - Tevkifat
-    const otvFinal = r2(totalOtvAmount);
-    const oivFinal = r2(totalOivAmount);
-    const grandTotal = netSubtotal + otvFinal + vatTotal + oivFinal - withholdingAmount - tevkifatAmount;
+    // ─── GENEL TOPLAM HESAPLAMASI ─────────────────────────────────────
+    // Formül: (İskontolu Matrah + ÖTV) + KDV + ÖİV - Stopaj - Tevkifat
+    const grandTotal = finalNetTaxBase + totalOtvAmount + totalVatAmount + totalOivAmount - withholdingAmount - tevkifatAmount;
 
     return {
-        subTotal: r2(grossSubtotal),
-        discountTotal: r2(totalLineDiscount),
-        generalDiscountAmount: r2(generalDiscountAmount),
-        netTaxBase: r2(netSubtotal),
-        otvTotal: otvFinal,
-        oivTotal: oivFinal,
-        taxTotal: r2(vatTotal),
+        // — Ham Değerler —
+        subTotal: r2(rawSubTotal),               // Ham liste fiyatı (İskontosuz Ara Toplam)
+        rawSubTotal: r2(rawSubTotal),             // Alias: Miktar*Fiyat toplamı, hiçbir iskonto düşülmeden
+        lineDiscountTotal: r2(totalLineDiscount), // Sadece satır (kalem) iskontosu
+        discountTotal: r2(totalLineDiscount + invoiceDiscount), // Tüm iskontolar (geriye dönük uyumluluk)
+        generalDiscountAmount: r2(invoiceDiscount), // Sadece genel iskonto tutarı
+        netTaxBase: r2(finalNetTaxBase),          // Brüt Toplam / Vergi Matrahı (KDV matrahı)
+        // — Vergi Dökümü —
+        taxDetails,   // KDV orana göre kırılım: [{ rate, type, amount }]
+        otvDetails,   // ÖTV dökümü
+        oivDetails,   // ÖİV dökümü
+        // — Toplamlar —
+        otvTotal: r2(totalOtvAmount),
+        oivTotal: r2(totalOivAmount),
+        taxTotal: r2(totalVatAmount),
         withholdingAmount: r2(withholdingAmount),
         tevkifatAmount: r2(tevkifatAmount),
         grandTotal: r2(grandTotal),

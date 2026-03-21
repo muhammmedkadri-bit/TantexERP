@@ -26,7 +26,9 @@ const STATUS_OPTIONS = [
     { value: "REJECTED", label: "Reddedilen" },
     { value: "CANCELLED", label: "İptal Edilen" },
     { value: "CONVERTED", label: "Faturalanan" },
+    { value: "EXPIRED", label: "Süresi Geçmiş" },
 ];
+
 
 export function OfferStatusTabs() {
     const router = useRouter();

@@ -70,6 +70,7 @@ async function resetDatabase() {
                 id: "default-warehouse",
                 name: "Ana Depo",
                 address: "İstanbul",
+                isDefault: true,
             },
         });
 

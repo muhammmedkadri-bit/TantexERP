@@ -32,8 +32,9 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select";
-import { Plus } from "lucide-react";
+import { Plus, UserPlus } from "lucide-react";
 import { createContact } from "@/lib/actions/contacts";
+import { AnimatedButton } from "@/components/ui/animated-button";
 
 const contactSchema = z.object({
     name: z.string().min(2, "İsim en az 2 karakter olmalıdır"),
@@ -49,9 +50,11 @@ type ContactFormValues = z.infer<typeof contactSchema>;
 
 interface AddContactSheetProps {
     defaultType?: ContactType;
+    label?: string;
+    buttonVariant?: "default" | "blue-glass" | "emerald-glass" | "red-glass";
 }
 
-export function AddContactSheet({ defaultType = ContactType.CUSTOMER }: AddContactSheetProps) {
+export function AddContactSheet({ defaultType = ContactType.CUSTOMER, label, buttonVariant = "default" }: AddContactSheetProps) {
     const [open, setOpen] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -101,9 +104,11 @@ export function AddContactSheet({ defaultType = ContactType.CUSTOMER }: AddConta
     return (
         <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild>
-                <Button className="flex items-center gap-2">
-                    <Plus className="size-4" /> Yeni Cari Ekle
-                </Button>
+                <AnimatedButton
+                    label={label ?? (defaultType === ContactType.VENDOR ? "Yeni Tedarikçi Oluştur" : "Yeni Müşteri Oluştur")}
+                    icon={UserPlus}
+                    variant={buttonVariant}
+                />
             </SheetTrigger>
             <SheetContent className="sm:max-w-md">
                 <SheetHeader>

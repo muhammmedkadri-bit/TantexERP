@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import { Dock } from "@/components/ui/dock";
+import DesktopDock from "@/components/layout/desktop-dock";
 import { Toaster } from "@/components/ui/sonner";
 
 const inter = Inter({ subsets: ["latin"] });
@@ -21,12 +21,12 @@ export default function RootLayout({
       <body className={`${inter.className} min-h-screen bg-background`} suppressHydrationWarning>
         <div className="w-full h-screen flex flex-col overflow-hidden">
           <main className="flex-1 overflow-y-auto">
-            <div className="container mx-auto p-4 md:p-5 lg:p-6 pb-32 md:pb-40 w-full max-w-none">
+            <div className="container mx-auto px-4 md:px-5 lg:px-6 pt-4 md:pt-5 lg:pt-6 pb-28 md:pb-32 w-full max-w-none">
               {children}
             </div>
           </main>
         </div>
-        <Dock />
+        <DesktopDock />
         <Toaster position="top-center" richColors />
       </body>
     </html>

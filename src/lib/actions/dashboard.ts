@@ -27,11 +27,11 @@ export async function getDashboardStats() {
         // We calculate this by summing all FinancialMovements where accountId is NOT NULL
         // IN (Positive) - OUT (Negative)
         const totalCashIn = await prisma.financialMovement.aggregate({
-            where: { accountId: { not: null }, type: "IN" },
+            where: { type: "IN" },
             _sum: { amount: true }
         });
         const totalCashOut = await prisma.financialMovement.aggregate({
-            where: { accountId: { not: null }, type: "OUT" },
+            where: { type: "OUT" },
             _sum: { amount: true }
         });
         const totalCash = (Number(totalCashIn._sum.amount) || 0) - (Number(totalCashOut._sum.amount) || 0);
@@ -94,9 +94,7 @@ export async function getDashboardStats() {
         });
 
         const recentPayments = await prisma.financialMovement.findMany({
-            where: {
-                accountId: { not: null } // Only show actual cash transactions
-            },
+            // No longer requires accountId: { not: null } filter, since accountId is NOT NULL in the schema
             take: 5,
             orderBy: { createdAt: "desc" },
             select: {

@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { format } from "date-fns";
 import { useForm, useFieldArray, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { Button } from "@/components/ui/button";
+import { AnimatedButton } from "@/components/ui/animated-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Form } from "@/components/ui/form";
@@ -27,7 +28,7 @@ import {
     CommandItem,
     CommandList,
 } from "@/components/ui/command";
-import { Plus, Trash2, Save, User, Check, Search, Mail, Phone, Building2, UserCheck, UserPlus, Package, MapPin, X, Pencil, FileSignature, CalendarIcon, Hourglass, Tags, Coins, CalendarClock, IdCard, Map, MapPinned, Landmark } from "lucide-react";
+import { Plus, Trash2, Save, User, Check, Search, Mail, Phone, Building2, UserCheck, UserPlus, Package, MapPin, X, Pencil, FileSignature, CalendarIcon, Hourglass, Tags, Coins, CalendarClock, IdCard, Map, MapPinned, Landmark, Info } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { calculateDocumentTotals } from "@/lib/utils/math";
 import {
@@ -51,6 +52,8 @@ import { cn } from "@/lib/utils";
 import { createOffer } from "@/lib/actions/offers";
 import { toast } from "sonner";
 import { DatePickerWheel } from "@/components/ui/date-picker-wheel";
+import { PriceListPanel } from "@/components/invoices/price-discount-panel";
+import { ContactQuickCreateDialog, type QuickContact } from "@/components/contacts/contact-quick-create-dialog";
 
 interface Contact {
     id: string;
@@ -84,6 +87,7 @@ interface OfferItem {
     quantity: number | "";
     unit?: string;
     unitPrice: number | "";
+    basePrice?: number | null;
     taxRate: number;
     // Line item discounts
     discount1?: number | "";
@@ -109,33 +113,106 @@ interface OfferItem {
     showWithholding?: boolean;
 }
 
+interface UnitPriceInputProps {
+    item: any;
+    index: number;
+    updateItem: (index: number, key: any, value: any) => void;
+    handleUnitPriceBlur: (index: number, val: number) => void;
+    priceListId?: string;
+}
+
+const UnitPriceInput = ({ item, index, updateItem, handleUnitPriceBlur, priceListId }: UnitPriceInputProps) => {
+    const [focused, setFocused] = useState(false);
+    const [localVal, setLocalVal] = useState("");
+    const focusValueRef = useRef<number | null>(null);
+
+    const formatValue = (val: number | string | undefined | null) => {
+        if (val === undefined || val === null || val === "" || Number(val) === 0) return "";
+        const num = Number(val);
+        if (isNaN(num)) return "";
+        return new Intl.NumberFormat("tr-TR", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 10,
+        }).format(num);
+    };
+
+    useEffect(() => {
+        if (!focused) {
+            setLocalVal(formatValue(item.unitPrice));
+        }
+    }, [item.unitPrice, focused]);
+
+    return (
+        <div className="relative w-full">
+            <Input
+                type="text"
+                placeholder={focused ? "" : "0,00"}
+                className={`h-9 text-center shadow-none focus-visible:ring-1 font-medium text-foreground text-sm [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none transition-all ${focused && priceListId && priceListId !== 'default' ? 'pb-3.5 pt-0.5' : ''}`}
+                value={focused ? localVal : formatValue(item.unitPrice)}
+                onFocus={() => {
+                    setFocused(true);
+                    const base = item.basePrice != null ? Number(item.basePrice) : Number(item.unitPrice ?? 0);
+                    const finalBase = isNaN(base) ? 0 : base;
+                    focusValueRef.current = finalBase;
+                    
+                    if (finalBase === 0) {
+                        setLocalVal("");
+                    } else {
+                        setLocalVal(formatValue(finalBase).replace(/\./g, ""));
+                    }
+                }}
+                onChange={(e) => {
+                    let rawVal = e.target.value;
+                    rawVal = rawVal.replace(/[^0-9,]/g, '');
+                    
+                    const parts = rawVal.split(',');
+                    if (parts.length > 2) {
+                        rawVal = parts[0] + ',' + parts.slice(1).join('');
+                    }
+                    
+                    setLocalVal(rawVal);
+                }}
+                onBlur={() => {
+                    setFocused(false);
+                    const parsed = parseFloat(localVal.replace(',', '.'));
+                    const finalParsed = isNaN(parsed) ? 0 : Math.max(0, parsed);
+
+                    if (focusValueRef.current !== null && finalParsed === focusValueRef.current) {
+                        return; 
+                    }
+                    handleUnitPriceBlur(index, finalParsed);
+                }}
+            />
+            {priceListId && priceListId !== "default" && focused && (
+                <div className="absolute bottom-[3px] w-full flex justify-center pointer-events-none">
+                    <span className="bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 text-[7px] font-bold px-1.5 py-[1px] rounded-sm tracking-wider uppercase">
+                        HAM FİYAT
+                    </span>
+                </div>
+            )}
+        </div>
+    );
+};
+
+
 export function OfferForm({ contacts, products, priceLists, initialOfferNumber }: OfferFormProps) {
     const router = useRouter();
     const searchParams = useSearchParams();
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Customer Mode State
-    const [customerMode, setCustomerMode] = useState<"existing" | "new">(
-        searchParams.get("mode") === "new_customer" ? "new" : "existing"
-    );
-
-    // Form state (Geçikme olmaması için doğrudan prop'tan alıyoruz)
     const [offerNumber, setOfferNumber] = useState(initialOfferNumber || "");
     const [contactId, setContactId] = useState("");
-
-    // New Customer State
-    const [newCustomerName, setNewCustomerName] = useState("");
-    const [newCustomerEmail, setNewCustomerEmail] = useState("");
-    const [newCustomerPhone, setNewCustomerPhone] = useState("");
-    const [newCustomerTaxNumber, setNewCustomerTaxNumber] = useState("");
-    const [newCustomerTaxOffice, setNewCustomerTaxOffice] = useState("");
-    const [newCustomerAddress, setNewCustomerAddress] = useState("");
-    const [newCustomerCity, setNewCustomerCity] = useState("");
-    const [newCustomerDistrict, setNewCustomerDistrict] = useState("");
+    const [customerQuery, setCustomerQuery] = useState("");
+    const [openCustomer, setOpenCustomer] = useState(false);
+    
+    // Hızlı Cari Oluştur State
+    const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+    const [quickCreateInitialName, setQuickCreateInitialName] = useState("");
 
     // Price List State
     const defaultPriceListId = priceLists.find(pl => pl.isDefault)?.id || "";
     const [priceListId, setPriceListId] = useState<string>(defaultPriceListId);
+    const [localPriceLists, setLocalPriceLists] = useState<any[]>(priceLists);
 
     // Currency and Payment Terms
     const [currency, setCurrency] = useState<string>("TRY");
@@ -200,9 +277,6 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
 
     const [showGeneralDiscount, setShowGeneralDiscount] = useState(false);
 
-    // Smart Search States
-    const [openCustomer, setOpenCustomer] = useState(false);
-    const [customerQuery, setCustomerQuery] = useState("");
     const [openComboboxIndex, setOpenComboboxIndex] = useState<number | null>(null);
 
     const addItem = () => {
@@ -261,7 +335,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
         let finalPrice = Number(product.sellingPrice);
         if (!currentPriceListId || currentPriceListId === "default") return finalPrice;
 
-        const priceList = priceLists.find(pl => pl.id === currentPriceListId);
+        const priceList = localPriceLists.find(pl => pl.id === currentPriceListId);
         if (!priceList) return finalPrice;
 
         // Check for specific item override
@@ -277,6 +351,30 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
         return finalPrice;
     };
 
+    const applyPriceListToValue = (val: number, currentPriceListId: string) => {
+        if (!currentPriceListId || currentPriceListId === "default") return val;
+        const pl = localPriceLists.find((p: any) => p.id === currentPriceListId);
+        if (!pl || !pl.adjustmentRate) return val;
+        let newP = val;
+        const rate = Number(pl.adjustmentRate);
+        if (pl.type === "FIXED") newP = val + rate;
+        if (pl.type === "DYNAMIC") newP = val * (1 + rate / 100);
+        return Number(newP.toFixed(4));
+    };
+
+    const handleUnitPriceBlur = (index: number, enteredVal: number) => {
+        if (isNaN(enteredVal)) return;
+
+        form.setValue(`items.${index}.basePrice` as any, enteredVal);
+
+        if (priceListId && priceListId !== 'default') {
+            const adjustedPrice = applyPriceListToValue(enteredVal, priceListId);
+            form.setValue(`items.${index}.unitPrice` as any, adjustedPrice);
+        } else {
+            form.setValue(`items.${index}.unitPrice` as any, enteredVal);
+        }
+    };
+
     // Handle price list changes
     const handlePriceListChange = (newPriceListId: string) => {
         setPriceListId(newPriceListId);
@@ -286,6 +384,14 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
             if (item.productId) {
                 const newPrice = calculatePrice(item.productId, newPriceListId);
                 form.setValue(`items.${index}.unitPrice` as any, newPrice);
+                
+                const product = products.find((p: any) => p.id === item.productId);
+                if (product) {
+                    form.setValue(`items.${index}.basePrice` as any, Number(product.sellingPrice) || 0);
+                }
+            } else if (item.basePrice && item.basePrice > 0) {
+                const bluredPrice = applyPriceListToValue(item.basePrice, newPriceListId);
+                form.setValue(`items.${index}.unitPrice` as any, bluredPrice);
             }
         });
     };
@@ -318,14 +424,9 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
         // Hard double-submit guard — prevents race condition from rapid clicks
         if (isSubmitting) return;
 
-        // Customer validation based on mode
-        if (customerMode === "existing" && !contactId) {
+        // Customer validation
+        if (!contactId) {
             toast.error("Lütfen bir müşteri seçin");
-            return;
-        }
-
-        if (customerMode === "new" && !newCustomerName.trim()) {
-            toast.error("Lütfen firma/kişi unvanını girin");
             return;
         }
 
@@ -360,18 +461,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
         const payload = {
             offerNumber,
             title: formValues.title?.trim() || undefined,
-            customerMode,
-            contactId: customerMode === "existing" ? contactId : undefined,
-            newCustomer: customerMode === "new" ? {
-                name: newCustomerName.trim(),
-                email: newCustomerEmail.trim() || undefined,
-                phone: newCustomerPhone.trim() || undefined,
-                taxNumber: newCustomerTaxNumber.trim() || undefined,
-                taxOffice: newCustomerTaxOffice.trim() || undefined,
-                address: newCustomerAddress.trim() || undefined,
-                city: newCustomerCity.trim() || undefined,
-                district: newCustomerDistrict.trim() || undefined,
-            } : undefined,
+            contactId,
             priceListId: priceListId === "default" ? undefined : priceListId,
             currency,
             paymentTerms,
@@ -477,21 +567,22 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                             </p>
                         </div>
                         <div className="flex items-center gap-3">
-                            <Button
-                                variant="outline"
-                                size="lg"
+                            <AnimatedButton
+                                variant="red-glass"
+                                label="İptal"
+                                icon={X}
                                 type="button"
                                 onClick={() => router.back()}
                                 disabled={isSubmitting}
-                                className="h-11"
-                            >
-                                İptal
-                            </Button>
+                            />
 
-                            <Button type="submit" size="lg" disabled={isSubmitting || fields.length === 0} className="h-11">
-                                <Save className="w-4 h-4 mr-2" />
-                                {isSubmitting ? "Kaydediliyor..." : "Teklifi Kaydet"}
-                            </Button>
+                            <AnimatedButton
+                                type="submit"
+                                variant="emerald-glass"
+                                label={isSubmitting ? "Kaydediliyor..." : "Teklifi Kaydet"}
+                                icon={Save}
+                                disabled={isSubmitting || fields.length === 0}
+                            />
                         </div>
                     </div>
 
@@ -505,24 +596,6 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                         <div className="flex items-center gap-2">
                                             <User className="w-5 h-5 text-primary" />
                                             <CardTitle className="text-lg font-semibold">Müşteri ve Teklif Bilgileri</CardTitle>
-                                        </div>
-                                        <div className="flex items-center gap-1 rounded-lg border bg-muted/40 p-1">
-                                            <Button
-                                                type="button"
-                                                variant={customerMode === "existing" ? "default" : "ghost"}
-                                                className="h-9 px-3 text-sm gap-1.5"
-                                                onClick={() => setCustomerMode("existing")}
-                                            >
-                                                <UserCheck className="w-4 h-4" /> Kayıtlı Müşteri
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                variant={customerMode === "new" ? "default" : "ghost"}
-                                                className="h-9 px-3 text-sm gap-1.5"
-                                                onClick={() => setCustomerMode("new")}
-                                            >
-                                                <UserPlus className="w-4 h-4" /> Yeni Müşteri Oluştur
-                                            </Button>
                                         </div>
                                     </div>
                                 </CardHeader>
@@ -554,143 +627,95 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
 
                                     {/* 2. SATIR: MÜŞTERİ SEÇİMİ (Tam Genişlik) */}
                                     <div className="w-full">
-                                        <Tabs value={customerMode} onValueChange={(v) => setCustomerMode(v as any)} className="w-full">
+                                        <div className="flex flex-col gap-2">
+                                            <Label className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                                                <User className="w-4 h-4 text-muted-foreground" />
+                                                Müşteri
+                                            </Label>
+                                            <div className="relative">
+                                                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground pointer-events-none z-10" />
+                                                <Input
+                                                    value={contactId ? contacts.find((c) => c.id === contactId)?.name ?? customerQuery : customerQuery}
+                                                    onChange={(e) => {
+                                                        setCustomerQuery(e.target.value);
+                                                        setContactId("");
+                                                        setOpenCustomer(true);
+                                                    }}
+                                                    onFocus={() => setOpenCustomer(true)}
+                                                    onBlur={() => setTimeout(() => setOpenCustomer(false), 200)}
+                                                    placeholder="Müşteri veya vergi no ara..."
+                                                    className={cn("w-full pl-10 h-11 text-base", !contactId && "text-muted-foreground")}
+                                                    autoComplete="off"
+                                                />
+                                                {openCustomer && customerQuery.length > 0 && (
+                                                    <div className="absolute top-full left-0 w-full mt-1 bg-popover text-popover-foreground rounded-md border shadow-md z-[100] max-h-[320px] overflow-y-auto">
+                                                        <Command shouldFilter={false}>
+                                                            <CommandList>
+                                                                <CommandGroup>
+                                                                    {contacts.filter(c => {
+                                                                        const q = customerQuery.toLocaleLowerCase('tr-TR');
+                                                                        return c.name.toLocaleLowerCase('tr-TR').includes(q) || c.taxNumber?.includes(customerQuery);
+                                                                    }).slice(0, 10).map((contact) => (
+                                                                        <CommandItem
+                                                                            key={contact.id}
+                                                                            value={contact.name}
+                                                                            className="flex items-center justify-between py-2 cursor-pointer"
+                                                                            onSelect={() => {
+                                                                                setContactId(contact.id);
+                                                                                setCustomerQuery(contact.name);
+                                                                                setOpenCustomer(false);
+                                                                            }}
+                                                                        >
+                                                                            <div className="flex flex-col gap-0.5">
+                                                                                <div className="flex items-center gap-2">
+                                                                                    <User className="h-4 w-4 text-muted-foreground" />
+                                                                                    <span className="font-medium">{contact.name}</span>
+                                                                                    {contact.id === contactId && <Check className="h-3 w-3 text-primary ml-1" />}
+                                                                                </div>
+                                                                                {contact.email && <span className="text-xs text-muted-foreground pl-6">{contact.email}</span>}
+                                                                            </div>
+                                                                            <div className="flex flex-col items-end gap-0.5 text-xs text-muted-foreground">
+                                                                                {contact.taxNumber && <span className="bg-muted px-1.5 py-0.5 rounded-sm font-mono">VKN: {contact.taxNumber}</span>}
+                                                                                {contact.city && <span>{contact.city}{contact.district ? ` / ${contact.district}` : ""}</span>}
+                                                                            </div>
+                                                                        </CommandItem>
+                                                                    ))}
+                                                                </CommandGroup>
 
-
-                                            <TabsContent value="existing" className="mt-0">
-                                                <div className="flex flex-col gap-2">
-                                                    <Label className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                                                        <User className="w-4 h-4 text-muted-foreground" />
-                                                        Müşteri
-                                                    </Label>
-                                                    <div className="relative">
-                                                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground pointer-events-none z-10" />
-                                                        <div className="relative">
-                                                            <Input
-                                                                value={contactId ? contacts.find((c) => c.id === contactId)?.name : customerQuery}
-                                                                onChange={(e) => {
-                                                                    setCustomerQuery(e.target.value);
-                                                                    setContactId("");
-                                                                    setOpenCustomer(true);
-                                                                }}
-                                                                onFocus={() => setOpenCustomer(true)}
-                                                                onBlur={() => setTimeout(() => setOpenCustomer(false), 200)}
-                                                                placeholder="Müşteri veya vergi no ara..."
-                                                                className={cn("w-full pl-10 h-11 text-base", !contactId && "text-muted-foreground")}
-                                                                autoComplete="off"
-                                                            />
-                                                            {openCustomer && (
-                                                                <div className="absolute top-full left-0 w-full mt-1 bg-popover text-popover-foreground rounded-md border shadow-md z-[100] max-h-[300px] overflow-y-auto">
-                                                                    <Command shouldFilter={false}>
-                                                                        <CommandList>
-                                                                            <CommandEmpty className="py-2 text-center text-xs text-muted-foreground">Müşteri bulunamadı.</CommandEmpty>
-                                                                            <CommandGroup>
-                                                                                {contacts.filter(c => {
-                                                                                    if (!customerQuery) return true;
-                                                                                    const queryLower = customerQuery.toLocaleLowerCase('tr-TR');
-                                                                                    const nameLower = c.name.toLocaleLowerCase('tr-TR');
-                                                                                    const taxMatches = c.taxNumber?.includes(customerQuery);
-                                                                                    return nameLower.includes(queryLower) || taxMatches;
-                                                                                }).slice(0, 10).map((contact) => (
-                                                                                    <CommandItem
-                                                                                        key={contact.id}
-                                                                                        value={contact.name}
-                                                                                        className="flex items-center justify-between py-2 cursor-pointer"
-                                                                                        onSelect={() => {
-                                                                                            setContactId(contact.id);
-                                                                                            setCustomerQuery(contact.name);
-                                                                                            setOpenCustomer(false);
-                                                                                        }}
-                                                                                    >
-                                                                                        <div className="flex flex-col gap-0.5">
-                                                                                            <div className="flex items-center gap-2">
-                                                                                                <User className="h-4 w-4 text-muted-foreground" />
-                                                                                                <span className="font-medium">{contact.name}</span>
-                                                                                                {contact.id === contactId && <Check className="h-3 w-3 text-primary ml-1" />}
-                                                                                            </div>
-                                                                                            {contact.email && (<span className="text-xs text-muted-foreground pl-6">{contact.email}</span>)}
-                                                                                        </div>
-                                                                                        <div className="flex flex-col items-end gap-0.5 text-xs text-muted-foreground">{contact.taxNumber && (<span className="bg-muted px-1.5 py-0.5 rounded-sm font-mono">VKN: {contact.taxNumber}</span>)}{contact.city && (<span>{contact.city} / {contact.district || "-"}</span>)}</div>
-                                                                                    </CommandItem>
-                                                                                ))}
-                                                                            </CommandGroup>
-                                                                        </CommandList>
-                                                                    </Command>
-                                                                </div>
-                                                            )}
-                                                        </div>
+                                                                {/* ✚ Yeni Müşteri Hızlı Kayıt butonu */}
+                                                                <CommandGroup>
+                                                                    <CommandItem
+                                                                        value="__quick_create__"
+                                                                        className="flex items-center gap-2 py-2.5 cursor-pointer text-primary font-medium border-t"
+                                                                        onSelect={() => {
+                                                                            setQuickCreateInitialName(customerQuery);
+                                                                            setOpenCustomer(false);
+                                                                            setQuickCreateOpen(true);
+                                                                        }}
+                                                                    >
+                                                                        <UserPlus className="h-4 w-4" />
+                                                                        `{customerQuery}` isimli yeni müşteri oluştur
+                                                                    </CommandItem>
+                                                                </CommandGroup>
+                                                            </CommandList>
+                                                        </Command>
                                                     </div>
-                                                </div>
-                                            </TabsContent>
+                                                )}
+                                            </div>
+                                        </div>
 
-                                            <TabsContent value="new" className="mt-0">
-                                                <div className="space-y-4 border rounded-lg p-4 bg-muted/5">
-                                                    {/* 1. SATIR: UNVAN (Tam Genişlik) */}
-                                                    <div className="space-y-2">
-                                                        <Label htmlFor="newCustomerName" className="flex items-center gap-2"><Building2 className="w-4 h-4 text-muted-foreground" />Firma/Kişi Unvanı</Label>
-                                                        <Input id="newCustomerName" value={newCustomerName} onChange={(e) => setNewCustomerName(e.target.value)} placeholder="Örn: ABC Tekstil A.Ş." className="h-11" required={customerMode === "new"} />
-                                                    </div>
-
-                                                    {/* 2. SATIR: ADRES (Tam Genişlik - Textarea) */}
-                                                    <div className="space-y-2">
-                                                        <Label htmlFor="newCustomerAddress" className="flex items-center gap-2"><MapPin className="w-4 h-4 text-muted-foreground" />Adres</Label>
-                                                        <Textarea id="newCustomerAddress" value={newCustomerAddress} onChange={(e) => setNewCustomerAddress(e.target.value)} placeholder="Açık fatura adresi giriniz..." className="min-h-[72px] resize-none bg-background" />
-                                                    </div>
-
-                                                    {/* 3. SATIR: İL ve İLÇE */}
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                                        <div className="space-y-2">
-                                                            <Label htmlFor="newCustomerCity" className="flex items-center gap-2"><Map className="w-4 h-4 text-muted-foreground" />İl</Label>
-                                                            <Input id="newCustomerCity" value={newCustomerCity} onChange={(e) => setNewCustomerCity(e.target.value)} placeholder="Örn: İstanbul" className="h-10" />
-                                                        </div>
-                                                        <div className="space-y-2">
-                                                            <Label htmlFor="newCustomerDistrict" className="flex items-center gap-2"><MapPinned className="w-4 h-4 text-muted-foreground" />İlçe</Label>
-                                                            <Input id="newCustomerDistrict" value={newCustomerDistrict} onChange={(e) => setNewCustomerDistrict(e.target.value)} placeholder="Örn: Şişli" className="h-10" />
-                                                        </div>
-                                                    </div>
-
-                                                    {/* 4. SATIR: E-POSTA ve TELEFON */}
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                                        <div className="space-y-2">
-                                                            <Label htmlFor="newCustomerEmail" className="flex items-center gap-2"><Mail className="w-4 h-4 text-muted-foreground" />E-Posta</Label>
-                                                            <Input id="newCustomerEmail" type="email" value={newCustomerEmail} onChange={(e) => setNewCustomerEmail(e.target.value)} placeholder="ornek@sirket.com" className="h-10" />
-                                                        </div>
-                                                        <div className="space-y-2">
-                                                            <Label htmlFor="newCustomerPhone" className="flex items-center gap-2"><Phone className="w-4 h-4 text-muted-foreground" />Telefon</Label>
-                                                            <Input id="newCustomerPhone" value={newCustomerPhone} onChange={(e) => setNewCustomerPhone(e.target.value)} placeholder="+90 555 123 4567" className="h-10" />
-                                                        </div>
-                                                    </div>
-
-                                                    {/* 5. SATIR: VERGİ NO ve VERGİ DAİRESİ */}
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                                        <div className="space-y-2">
-                                                            <Label htmlFor="newCustomerTaxNumber" className="flex items-center gap-2"><IdCard className="w-4 h-4 text-muted-foreground" />Vergi No / TC No</Label>
-                                                            <Input id="newCustomerTaxNumber" value={newCustomerTaxNumber} onChange={(e) => setNewCustomerTaxNumber(e.target.value)} placeholder="1234567890" className="h-10 font-mono" />
-                                                        </div>
-                                                        <div className="space-y-2">
-                                                            <Label htmlFor="newCustomerTaxOffice" className="flex items-center gap-2"><Landmark className="w-4 h-4 text-muted-foreground" />Vergi Dairesi</Label>
-                                                            <Input id="newCustomerTaxOffice" value={newCustomerTaxOffice} onChange={(e) => setNewCustomerTaxOffice(e.target.value)} placeholder="Örn: Şişli V.D." className="h-10" />
-                                                        </div>
-                                                    </div>
-
-                                                    {/* 6. SATIR: DÖVİZ CİNSİ */}
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                                        <div className="space-y-2">
-                                                            <Label htmlFor="newCustomerCurrency" className="flex items-center gap-2"><Coins className="w-4 h-4 text-muted-foreground" />Cari Döviz Cinsi</Label>
-                                                            <Select value={currency} onValueChange={setCurrency}>
-                                                                <SelectTrigger id="newCustomerCurrency" className="h-10"><SelectValue /></SelectTrigger>
-                                                                <SelectContent>
-                                                                    <SelectItem value="TRY">₺ - Türk Lirası</SelectItem>
-                                                                    <SelectItem value="USD">$ - Amerikan Doları</SelectItem>
-                                                                    <SelectItem value="EUR">€ - Euro</SelectItem>
-                                                                    <SelectItem value="GBP">£ - İngiliz Sterlini</SelectItem>
-                                                                </SelectContent>
-                                                            </Select>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </TabsContent>
-                                        </Tabs>
+                                        {/* Hızlı Cari Oluştur Modalı */}
+                                        <ContactQuickCreateDialog
+                                            isOpen={quickCreateOpen}
+                                            onClose={() => setQuickCreateOpen(false)}
+                                            initialName={quickCreateInitialName}
+                                            contactType="CUSTOMER"
+                                            onSuccess={(newContact: QuickContact) => {
+                                                setCustomerQuery(newContact.name);
+                                                setContactId(newContact.id);
+                                                setQuickCreateOpen(false);
+                                            }}
+                                        />
                                     </div>
 
                                     {/* 3. SATIR: Finansal Detaylar (5 Sütun) */}
@@ -722,13 +747,14 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                 <Tags className="w-4 h-4 text-muted-foreground" />
                                                 Fiyat Listesi
                                             </Label>
-                                            <Select value={priceListId} onValueChange={handlePriceListChange}>
-                                                <SelectTrigger className="h-10 bg-background"><SelectValue placeholder="Liste Seçiniz" /></SelectTrigger>
-                                                <SelectContent>
-                                                    <SelectItem value="default">Varsayılan (Liste Yok)</SelectItem>
-                                                    {priceLists.map(pl => (<SelectItem key={pl.id} value={pl.id}>{pl.name} {pl.isDefault && "(Varsayılan)"}</SelectItem>))}
-                                                </SelectContent>
-                                            </Select>
+                                            <PriceListPanel
+                                                priceLists={localPriceLists}
+                                                selectedPriceListId={priceListId}
+                                                onPriceListChange={handlePriceListChange}
+                                                onPriceListCreated={(newList: any) =>
+                                                    setLocalPriceLists((prev: any[]) => [...prev, newList])
+                                                }
+                                            />
                                         </div>
                                         <div className="flex flex-col justify-end gap-2">
                                             <Label htmlFor="currency" className="flex items-center gap-2">
@@ -788,9 +814,22 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                             {/* --- ITEMS CARD (Kalemler) --- */}
                             <Card className="border shadow-sm">
                                 <CardHeader className="border-b bg-muted/30 pb-4">
-                                    <div className="flex items-center gap-2">
-                                        <Package className="w-5 h-5 text-primary" />
-                                        <CardTitle className="text-lg font-semibold">Teklif Kalemleri</CardTitle>
+                                    <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-2">
+                                            <Package className="w-5 h-5 text-primary" />
+                                            <CardTitle className="text-lg font-semibold">Teklif Kalemleri</CardTitle>
+                                        </div>
+                                        {priceListId && priceListId !== "default" && (() => {
+                                            const pl = localPriceLists.find((p: any) => p.id === priceListId);
+                                            if (!pl || !pl.adjustmentRate) return null;
+                                            const diffText = pl.type === "DYNAMIC" ? `%${pl.adjustmentRate}` : `${pl.adjustmentRate} ₺`;
+                                            return (
+                                                <div className="flex items-center gap-1.5 p-1.5 px-3 rounded-md border-2 border-dashed border-emerald-400/50 bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-400 text-xs shadow-sm">
+                                                    <Info className="w-4 h-4" />
+                                                    <span><span className="font-semibold">{pl.name} fiyat Listesi</span> Aktif : Kayıtlı ürünlere ve yeni eklenecek ürünlere <span className="font-semibold">{diffText}</span> artış uygulanacak.</span>
+                                                </div>
+                                            );
+                                        })()}
                                     </div>
                                 </CardHeader>
                                 <CardContent className="p-0">
@@ -799,7 +838,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
 
                                             {/* Header */}
                                             {((_hasDisc1: boolean, _hasDisc2: boolean, _hasDisc3: boolean, _pcw: number) => (
-                                                <div style={{ gridTemplateColumns: `${_pcw}% 7% 7% 10%${_hasDisc1 ? ' 7%' : ''}${_hasDisc2 ? ' 7%' : ''}${_hasDisc3 ? ' 7%' : ''} 7% 12% 9%` }} className="grid gap-1 items-center px-6 py-3 bg-muted/20 text-xs font-medium text-muted-foreground border-b border-border/50 transition-all duration-300">
+                                                <div style={{ gridTemplateColumns: `${_pcw}% 7% 7% 14%${_hasDisc1 ? ' 7%' : ''}${_hasDisc2 ? ' 7%' : ''}${_hasDisc3 ? ' 7%' : ''} 7% 14% 9%` }} className="grid gap-1 items-center px-6 py-3 bg-muted/20 text-xs font-medium text-muted-foreground border-b border-border/50 transition-all duration-300">
                                                     <div className="text-left font-semibold">Ürün / Hizmet</div>
                                                     <div className="text-center font-semibold">Miktar</div>
                                                     <div className="text-center font-semibold">Birim</div>
@@ -815,7 +854,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                 watchedItems.some(it => parseFloat((it.discount1 ?? 0).toString()) > 0),
                                                 watchedItems.some(it => parseFloat((it.discount2 ?? 0).toString()) > 0),
                                                 watchedItems.some(it => parseFloat((it.discount3 ?? 0).toString()) > 0),
-                                                48 - (watchedItems.some(it => parseFloat((it.discount1 ?? 0).toString()) > 0) ? 7 : 0) - (watchedItems.some(it => parseFloat((it.discount2 ?? 0).toString()) > 0) ? 7 : 0) - (watchedItems.some(it => parseFloat((it.discount3 ?? 0).toString()) > 0) ? 7 : 0)
+                                                42 - (watchedItems.some(it => parseFloat((it.discount1 ?? 0).toString()) > 0) ? 7 : 0) - (watchedItems.some(it => parseFloat((it.discount2 ?? 0).toString()) > 0) ? 7 : 0) - (watchedItems.some(it => parseFloat((it.discount3 ?? 0).toString()) > 0) ? 7 : 0)
                                             )}
                                             {/* Rows */}
                                             <div className="divide-y divide-border/20">
@@ -824,7 +863,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                     const hasDisc1 = watchedItems.some(it => parseFloat((it.discount1 ?? 0).toString()) > 0);
                                                     const hasDisc2 = watchedItems.some(it => parseFloat((it.discount2 ?? 0).toString()) > 0);
                                                     const hasDisc3 = watchedItems.some(it => parseFloat((it.discount3 ?? 0).toString()) > 0);
-                                                    let productColWidth = 48;
+                                                    let productColWidth = 42;
                                                     if (hasDisc1) productColWidth -= 7;
                                                     if (hasDisc2) productColWidth -= 7;
                                                     if (hasDisc3) productColWidth -= 7;
@@ -874,7 +913,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                         return (
                                                             <div key={field.id} className="px-6 py-3 hover:bg-muted/10 transition-colors group">
                                                                 {/* Main Row */}
-                                                                <div style={{ gridTemplateColumns: `${productColWidth}% 7% 7% 10%${hasDisc1 ? ' 7%' : ''}${hasDisc2 ? ' 7%' : ''}${hasDisc3 ? ' 7%' : ''} 7% 12% 9%` }} className="grid gap-1 items-start transition-all duration-300">
+                                                                <div style={{ gridTemplateColumns: `${productColWidth}% 7% 7% 14%${hasDisc1 ? ' 7%' : ''}${hasDisc2 ? ' 7%' : ''}${hasDisc3 ? ' 7%' : ''} 7% 14% 9%` }} className="grid gap-1 items-start transition-all duration-300">
                                                                     {/* Product Search */}
                                                                     <div>
                                                                         <div className="relative">
@@ -1001,7 +1040,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                                     </div>
                                                                     {/* Unit Price */}
                                                                     <div>
-                                                                        <Input type="number" min="0" step="0.01" className="h-9 text-center shadow-none focus-visible:ring-1 font-medium text-foreground text-sm [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" value={item.unitPrice ?? ""} onChange={(e) => updateItem(index, "unitPrice", e.target.value === "" ? "" : Math.max(0, Number(e.target.value)))} />
+                                                                        <UnitPriceInput item={item} index={index} updateItem={updateItem} handleUnitPriceBlur={handleUnitPriceBlur} priceListId={priceListId} />
                                                                     </div>
                                                                     {/* Dynamic Discount Display Cells */}
                                                                     {hasDisc1 && (
@@ -1065,9 +1104,9 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                                             <DropdownMenuTrigger asChild>
                                                                                 <Button
                                                                                     type="button"
-                                                                                    variant="ghost"
+                                                                                    variant="outline"
                                                                                     size="icon"
-                                                                                    className="h-9 w-9 text-primary hover:bg-primary/10 opacity-0 group-hover:opacity-100 transition-all"
+                                                                                    className="h-8 w-8 shadow-sm transition-all text-foreground"
                                                                                 >
                                                                                     <Plus className="h-4 w-4" />
                                                                                 </Button>
@@ -1102,7 +1141,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                                         </DropdownMenu>
 
                                                                         {/* SİLME BUTONU */}
-                                                                        <Button type="button" variant="ghost" size="icon" className="h-9 w-9 p-0 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 transition-all" onClick={() => removeItem(index)} disabled={fields.length === 1}>
+                                                                        <Button type="button" variant="outline" size="icon" className="h-8 w-8 p-0 shadow-sm transition-all text-muted-foreground hover:text-destructive hover:bg-destructive/10" onClick={() => removeItem(index)} disabled={fields.length === 1}>
                                                                             <Trash2 className="size-4" />
                                                                         </Button>
                                                                     </div>
@@ -1356,22 +1395,22 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                 <span className="font-mono">{getCurrencySymbol(currency)}{totals.subTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                             </div>
 
-                                            {/* 2. TOPLAM İSKONTO (Sadece indirim varsa görünür) */}
-                                            {totals.discountTotal > 0 && (
+                                            {/* ADIM 2: SATIR İSKONTOLARI (sadece > 0 ise) */}
+                                            {totals.lineDiscountTotal > 0 && (
                                                 <div className="flex justify-between items-center text-sm animate-in fade-in slide-in-from-top-1">
-                                                    <span className="text-muted-foreground">Toplam İskonto</span>
+                                                    <span className="text-muted-foreground">Satır İskontoları</span>
                                                     <span className="text-destructive font-mono font-medium">
-                                                        -{getCurrencySymbol(currency)}{totals.discountTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                        -{getCurrencySymbol(currency)}{totals.lineDiscountTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                                     </span>
                                                 </div>
                                             )}
 
-                                            {/* YENİ: ARA TOPLAM İNDİRİMİ */}
+                                            {/* ADIM 3: ARA TOPLAM İNDİRİMİ (kullanıcı açtıysa) */}
                                             {showGeneralDiscount && (
                                                 <div className="flex justify-between items-center group animate-in fade-in slide-in-from-top-1 bg-muted/30 p-1.5 rounded-md mt-1">
                                                     <div className="flex items-center gap-1.5">
                                                         <Button type="button" onClick={() => { setShowGeneralDiscount(false); form.setValue("generalDiscount", ""); }} variant="ghost" size="icon" className="h-5 w-5 text-muted-foreground hover:text-destructive"><X className="h-3 w-3" /></Button>
-                                                        <span className="text-sm text-muted-foreground font-medium">Ara Toplam İnd.</span>
+                                                        <span className="text-sm text-muted-foreground font-medium">Ara Toplam İsk.</span>
                                                         <div className="flex items-center">
                                                             <Input
                                                                 type="number"
@@ -1397,64 +1436,124 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                                 </div>
                                             )}
 
-                                            {/* 3. BRÜT TOPLAM (KDV Matrahı) */}
-                                            {(totals.discountTotal > 0 || totals.generalDiscountAmount > 0 || (showWithholding && withholdingRate !== "" && withholdingRate > 0)) && (
-                                                <div className="flex justify-between items-center text-sm animate-in fade-in slide-in-from-top-1">
-                                                    <span className="font-medium text-foreground">Brüt Toplam</span>
-                                                    <span className="font-mono font-medium">
+                                            {/* ADIM 4: BRÜT TOPLAM — En az bir iskonto varsa her zaman görünür */}
+                                            {(totals.lineDiscountTotal > 0 || totals.generalDiscountAmount > 0) && (
+                                                <div className="flex justify-between items-center text-sm animate-in fade-in slide-in-from-top-1 border-t pt-2 mt-1">
+                                                    <span className="font-semibold text-foreground">Brüt Toplam</span>
+                                                    <span className="font-mono font-semibold">
                                                         {getCurrencySymbol(currency)}{totals.netTaxBase.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                                     </span>
                                                 </div>
                                             )}
 
-                                            {/* 4. KDV TOPLAM + TEVKİFAT DROPDOWN MENÜSÜ */}
-                                            <div className="flex justify-between items-center text-sm mt-2">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="text-muted-foreground">Toplam KDV</span>
-                                                    <DropdownMenu>
-                                                        <DropdownMenuTrigger asChild>
-                                                            <Button
-                                                                type="button"
-                                                                variant="outline"
-                                                                size="icon"
-                                                                className="h-8 w-8 shadow-sm transition-all bg-white border-input"
-                                                            >
-                                                                <Plus className="h-4 w-4 text-black" />
-                                                            </Button>
-                                                        </DropdownMenuTrigger>
-                                                        <DropdownMenuContent align="start" className="w-52">
-                                                            <DropdownMenuLabel className="text-xs text-muted-foreground">KDV Tevkifatı</DropdownMenuLabel>
-                                                            <DropdownMenuSeparator />
-                                                            <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 10)}>Tümüne Tevkifat (10/10)</DropdownMenuItem>
-                                                            <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 9)}>9/10 Tevkifat Uygula</DropdownMenuItem>
-                                                            <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 7)}>7/10 Tevkifat Uygula</DropdownMenuItem>
-                                                            <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 5)}>5/10 Tevkifat Uygula</DropdownMenuItem>
-                                                            <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 4)}>4/10 Tevkifat Uygula</DropdownMenuItem>
-                                                            <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 3)}>3/10 Tevkifat Uygula</DropdownMenuItem>
-                                                            <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 2)}>2/10 Tevkifat Uygula</DropdownMenuItem>
-                                                        </DropdownMenuContent>
-                                                    </DropdownMenu>
+                                            {/* ÖTV DÖKÜMÜ — Orana/Türe göre her biri ayrı satır */}
+                                            {totals.otvDetails.map((d, i) => (
+                                                <div key={`otv-${i}`} className="flex justify-between items-center text-sm animate-in fade-in slide-in-from-top-1">
+                                                    <span className="text-muted-foreground">
+                                                        {d.type === "PERCENT" ? `ÖTV (%${d.rate})` : `ÖTV (₺${d.rate} sabit)`}
+                                                    </span>
+                                                    <span className="font-mono">{getCurrencySymbol(currency)}{d.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                 </div>
-                                                <span className="font-mono">{getCurrencySymbol(currency)}{totals.taxTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                                            </div>
+                                            ))}
 
-                                            {/* 4b. TOPLAM ÖTV (sadece > 0 ise görünür) */}
-                                            {totals.otvTotal > 0 && (
-                                                <div className="flex justify-between items-center text-sm animate-in fade-in slide-in-from-top-1">
-                                                    <span className="text-muted-foreground">Toplam ÖTV</span>
-                                                    <span className="font-mono">{getCurrencySymbol(currency)}{totals.otvTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                            {/* ÖİV DÖKÜMÜ */}
+                                            {totals.oivDetails.map((d, i) => (
+                                                <div key={`oiv-${i}`} className="flex justify-between items-center text-sm animate-in fade-in slide-in-from-top-1">
+                                                    <span className="text-muted-foreground">
+                                                        {d.type === "PERCENT" ? `ÖİV (%${d.rate})` : `ÖİV (₺${d.rate} sabit)`}
+                                                    </span>
+                                                    <span className="font-mono">{getCurrencySymbol(currency)}{d.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                                </div>
+                                            ))}
+
+                                            {/* KDV DÖKÜMÜ — tek oran varsa yanında Tevkifat dropdown */}
+                                            {totals.taxDetails.map((d, i) => (
+                                                <div key={`kdv-${i}`} className="flex justify-between items-center text-sm mt-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-muted-foreground">KDV (%{d.rate})</span>
+                                                        {/* Tek kdv oranı varsa buton burada */}
+                                                        {i === 0 && totals.taxDetails.length === 1 && (
+                                                            <DropdownMenu>
+                                                                <DropdownMenuTrigger asChild>
+                                                                    <Button type="button" variant="outline" size="icon" className="h-8 w-8 shadow-sm transition-all bg-white border-input">
+                                                                        <Plus className="h-4 w-4 text-black" />
+                                                                    </Button>
+                                                                </DropdownMenuTrigger>
+                                                                <DropdownMenuContent align="start" className="w-52">
+                                                                    <DropdownMenuLabel className="text-xs text-muted-foreground">KDV Tevkifatı</DropdownMenuLabel>
+                                                                    <DropdownMenuSeparator />
+                                                                    <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 10)}>Tümüne Tevkifat (10/10)</DropdownMenuItem>
+                                                                    <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 9)}>9/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                    <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 7)}>7/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                    <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 5)}>5/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                    <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 4)}>4/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                    <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 3)}>3/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                    <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 2)}>2/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                </DropdownMenuContent>
+                                                            </DropdownMenu>
+                                                        )}
+                                                    </div>
+                                                    <span className="font-mono">{getCurrencySymbol(currency)}{d.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                                </div>
+                                            ))}
+
+                                            {/* Toplam KDV özet satırı — SADECE birden fazla oran varsa + buton burada */}
+                                            {totals.taxDetails.length > 1 && (
+                                                <div className="flex justify-between items-center text-sm font-medium border-t pt-1.5 mt-0.5">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-muted-foreground">Toplam KDV</span>
+                                                        <DropdownMenu>
+                                                            <DropdownMenuTrigger asChild>
+                                                                <Button type="button" variant="outline" size="icon" className="h-8 w-8 shadow-sm transition-all bg-white border-input">
+                                                                    <Plus className="h-4 w-4 text-black" />
+                                                                </Button>
+                                                            </DropdownMenuTrigger>
+                                                            <DropdownMenuContent align="start" className="w-52">
+                                                                <DropdownMenuLabel className="text-xs text-muted-foreground">KDV Tevkifatı</DropdownMenuLabel>
+                                                                <DropdownMenuSeparator />
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 10)}>Tümüne Tevkifat (10/10)</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 9)}>9/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 7)}>7/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 5)}>5/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 4)}>4/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 3)}>3/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 2)}>2/10 Tevkifat Uygula</DropdownMenuItem>
+                                                            </DropdownMenuContent>
+                                                        </DropdownMenu>
+                                                    </div>
+                                                    <span className="font-mono">{getCurrencySymbol(currency)}{totals.taxTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                 </div>
                                             )}
 
-                                            {/* 4c. TOPLAM ÖİV (sadece > 0 ise görünür) */}
-                                            {totals.oivTotal > 0 && (
-                                                <div className="flex justify-between items-center text-sm animate-in fade-in slide-in-from-top-1">
-                                                    <span className="text-muted-foreground">Toplam ÖİV</span>
-                                                    <span className="font-mono">{getCurrencySymbol(currency)}{totals.oivTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                            {/* KDV yoksa fallback dropdown */}
+                                            {totals.taxDetails.length === 0 && (
+                                                <div className="flex justify-between items-center text-sm mt-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-muted-foreground">Toplam KDV</span>
+                                                        <DropdownMenu>
+                                                            <DropdownMenuTrigger asChild>
+                                                                <Button type="button" variant="outline" size="icon" className="h-8 w-8 shadow-sm transition-all bg-white border-input">
+                                                                    <Plus className="h-4 w-4 text-black" />
+                                                                </Button>
+                                                            </DropdownMenuTrigger>
+                                                            <DropdownMenuContent align="start" className="w-52">
+                                                                <DropdownMenuLabel className="text-xs text-muted-foreground">KDV Tevkifatı</DropdownMenuLabel>
+                                                                <DropdownMenuSeparator />
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 10)}>Tümüne Tevkifat (10/10)</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 9)}>9/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 7)}>7/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 5)}>5/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 4)}>4/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 3)}>3/10 Tevkifat Uygula</DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => form.setValue("tevkifatRate", 2)}>2/10 Tevkifat Uygula</DropdownMenuItem>
+                                                            </DropdownMenuContent>
+                                                        </DropdownMenu>
+                                                    </div>
+                                                    <span className="font-mono">{getCurrencySymbol(currency)}0,00</span>
                                                 </div>
                                             )}
 
-                                            {/* TEVKİFAT GÖSTER\u0130M SATIRI (Seçilmişse görünür) */}
+                                            {/* TEVKİFAT GÖSTERİM SATIRI (Seçilmişse görünür) */}
                                             {(form.watch("tevkifatRate") ?? 0) > 0 && (
                                                 <div className="flex justify-between items-center group animate-in fade-in slide-in-from-top-1 bg-muted/30 p-1.5 rounded-md mt-1">
                                                     <div className="flex items-center gap-2">
@@ -1508,20 +1607,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
 
                         {/* --- RIGHT COLUMN: STICKY CUSTOMER INFO (25%) --- */}
                         <div className="hidden lg:block lg:col-span-3 space-y-6">
-                            {customerMode === "new" && (
-                                <Card className="bg-muted/30 border-dashed">
-                                    <CardContent className="p-6 flex flex-col items-center justify-center text-center space-y-4">
-                                        <div className="size-16 rounded-full bg-primary/10 flex items-center justify-center">
-                                            <UserPlus className="size-8 text-primary" />
-                                        </div>
-                                        <div className="space-y-2">
-                                            <h3 className="font-semibold text-lg">Yeni Müşteri Kaydı</h3>
-                                            <p className="text-sm text-muted-foreground">Girmekte olduğunuz bilgilerle yeni bir cari kart oluşturulacak ve teklif bu cariye bağlanacaktır.</p>
-                                        </div>
-                                    </CardContent>
-                                </Card>
-                            )}
-                            {customerMode === "existing" && !contactId && (
+                            {!contactId && (
                                 <Card className="bg-muted/30 border-dashed">
                                     <CardContent className="p-6 flex flex-col items-center justify-center text-center space-y-4">
                                         <div className="size-16 rounded-full bg-muted flex items-center justify-center">
@@ -1534,7 +1620,7 @@ export function OfferForm({ contacts, products, priceLists, initialOfferNumber }
                                     </CardContent>
                                 </Card>
                             )}
-                            {customerMode === "existing" && contactId && (() => {
+                            {contactId && (() => {
                                 const contact = contacts.find((c) => c.id === contactId);
                                 if (!contact) return null;
                                 return (

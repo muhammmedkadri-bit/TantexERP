@@ -11,6 +11,8 @@ import {
     Prisma
 } from "@prisma/client";
 
+import { calculateDocumentTotals } from "@/lib/utils/math";
+
 // Runtime-safe PaymentStatus: Prisma v7 named enum exports are undefined in Next.js
 // Server Action bundles due to tree-shaking. We define the const object to match
 // the schema exactly, and use 'satisfies' to guarantee type correctness.
@@ -56,12 +58,12 @@ const invoiceSchema = z.object({
 
     withholdingRate: z.number().min(0).max(100).default(0),
     withholdingAmount: z.number().min(0).default(0).optional(),
-    tevkifatRate: z.number().min(0).max(10).default(0).optional(),
-    tevkifatAmount: z.number().min(0).default(0).optional(),
+    tevkifatRate: z.coerce.number().min(0).default(0).optional(),
+    tevkifatAmount: z.coerce.number().min(0).default(0).optional(),
     salesCategoryId: z.string().optional(),
     personnelId: z.string().optional(),
-    generalDiscount: z.number().min(0).default(0).optional(),
-    generalDiscountType: z.string().default("PERCENT").optional(),
+    generalDiscount: z.coerce.number().min(0).default(0).optional(),
+    generalDiscountType: z.enum(["PERCENT", "AMOUNT"]).default("PERCENT").optional(),
     notes: z.string().optional(),
     relatedOfferId: z.string().optional(),
 
@@ -202,16 +204,27 @@ export async function createInvoice(data: any) {
                 finalNumber = await generateNextDocumentNumber("INVOICE");
             }
 
-            // --- BACKEND TOTALS ASSIGNMENT (Calculation Precision Rule - IFRS) ---
-            // Floating Point Guard: JS "Number" sapmalarına karşı mutlak koruma sağlamak için
-            // işlemleri "Cents" (Kuruş) üzerinden integer olarak hesaplayıp sonunda 100'e böleriz.
-            const calculatedSubTotal = Math.round((Number(validatedData.subTotal) || 0) * 100) / 100;
-            const calculatedTaxTotal = Math.round((Number(validatedData.taxTotal) || 0) * 100) / 100;
-            const calculatedGrandTotal = Math.round((Number(validatedData.grandTotal) || 0) * 100) / 100;
+            // --- BACKEND TOTALS ASSIGNMENT (ZERO-TRUST Server-Side Calculation - IFRS) ---
+            // Security: We NEVER trust financial totals (subTotal, grandTotal, etc.) coming from the client payload.
+            // We use our strict math helper to calculate the exact invoice totals solely based on raw line item inputs.
+            const calculatedServerTotals = calculateDocumentTotals({
+                ...validatedData,
+                generalDiscount: validatedData.generalDiscount || 0,
+                generalDiscountType: (validatedData.generalDiscountType || "PERCENT") as "PERCENT" | "AMOUNT",
+                tevkifatRate: validatedData.tevkifatRate || 0,
+                withholdingRate: validatedData.withholdingRate || 0,
+                items: validatedData.items || []
+            });
 
-            const discountAmount = Math.round((Number(validatedData.discountTotal) || 0) * 100) / 100;
-            const whAmount = Math.round((Number(validatedData.withholdingAmount) || 0) * 100) / 100;
-            const tevkifatAmt = Math.round((Number(validatedData.tevkifatAmount) || 0) * 100) / 100;
+            // ZERO-TRUST: All totals come exclusively from calculateDocumentTotals.
+            // generalDiscount is already applied BEFORE VAT via pro-rata distribution inside math.ts.
+            // DO NOT re-calculate generalDiscountAmount here — that caused double subtraction.
+            const calculatedSubTotal    = Math.round((Number(calculatedServerTotals.subTotal)         || 0) * 100) / 100;
+            const calculatedTaxTotal    = Math.round((Number(calculatedServerTotals.taxTotal)          || 0) * 100) / 100;
+            const calculatedGrandTotal  = Math.round((Number(calculatedServerTotals.grandTotal)        || 0) * 100) / 100;
+            const discountAmount        = Math.round((Number(calculatedServerTotals.discountTotal)     || 0) * 100) / 100;
+            const whAmount              = Math.round((Number(calculatedServerTotals.withholdingAmount)  || 0) * 100) / 100;
+            const tevkifatAmt           = Math.round((Number(calculatedServerTotals.tevkifatAmount)    || 0) * 100) / 100;
 
             // --- 2b. AUTO-CREATE INTERCEPTOR (Yeni Ürün Otomatik Yaratma) ---
             // Zero-Trust rule: the decision is driven ONLY by productId being null/empty.
@@ -270,9 +283,15 @@ export async function createInvoice(data: any) {
                 taxTotal: calculatedTaxTotal,
                 grandTotal: calculatedGrandTotal,
                 discountTotal: discountAmount,
+                
+                // Note: Their financial impact is now manually handled and fully injected.
+                withholdingRate: validatedData.withholdingRate ? parseFloat(Number(validatedData.withholdingRate).toFixed(2)) : null,
+                withholdingAmount: whAmount,
 
-                withholdingRate: validatedData.withholdingRate,
-                withholdingAmount: validatedData.withholdingAmount || 0,
+                generalDiscount: validatedData.generalDiscount ? parseFloat(Number(validatedData.generalDiscount).toFixed(2)) : null,
+                generalDiscountType: validatedData.generalDiscountType,
+                tevkifatRate: validatedData.tevkifatRate ? parseInt(String(validatedData.tevkifatRate), 10) : null,
+                tevkifatAmount: tevkifatAmt,
 
                 salesCategoryId: validatedData.salesCategoryId,
                 personnelId: validatedData.personnelId,
@@ -287,37 +306,42 @@ export async function createInvoice(data: any) {
                 // Initial payment state
                 status: validatedData.paymentStatus,
                 accountId: validatedData.accountId || null,
-                paidAmount: validatedData.paymentStatus === PaymentStatus.PAID ? calculatedGrandTotal : 0,
-                remainingBalance: validatedData.paymentStatus === PaymentStatus.PAID ? 0 : calculatedGrandTotal,
+                paidAmount: validatedData.paymentStatus === PaymentStatus.PAID ? parseFloat(calculatedGrandTotal.toFixed(2)) : 0,
+                remainingBalance: validatedData.paymentStatus === PaymentStatus.PAID ? 0 : parseFloat(calculatedGrandTotal.toFixed(2)),
 
                 items: {
-                    create: resolvedItems.map(item => {
-                        const quantity = Number(item.quantity);
-                        const unitPrice = Number(item.unitPrice);
-                        const taxRate = Number(item.taxRate);
+                    create: resolvedItems.map((item) => {
+                        const quantity = parseFloat(Number(item.quantity || 0).toFixed(2));
+                        const unitPrice = parseFloat(Number(item.unitPrice || 0).toFixed(2));
+                        const taxRate = parseFloat(Number(item.taxRate || 0).toFixed(2));
 
                         const baseAmount = quantity * unitPrice;
                         const taxAmount = (baseAmount * taxRate) / 100;
-                        const totalAmount = baseAmount + taxAmount;
+                        const totalAmount = parseFloat((baseAmount + taxAmount).toFixed(2));
 
                         return {
                             productId: item.productId!, // guaranteed: real ID or auto-created
                             quantity,
                             unitPrice,
                             taxRate,
-                            taxAmount,
+                            taxAmount: parseFloat(taxAmount.toFixed(2)),
                             totalAmount,
-                            discount1: item.discount1,
+                            
+                            // JS Float Precision Guards Applied
+                            discount1: item.discount1 ? parseFloat(Number(item.discount1).toFixed(2)) : null,
                             discount1Type: item.discount1Type,
-                            discount2: item.discount2,
+                            discount2: item.discount2 ? parseFloat(Number(item.discount2).toFixed(2)) : null,
                             discount2Type: item.discount2Type,
-                            discount3: item.discount3,
+                            discount3: item.discount3 ? parseFloat(Number(item.discount3).toFixed(2)) : null,
                             discount3Type: item.discount3Type,
-                            description: item.description,
-                            otv: item.otv,
+                            
+                            description: item.description || null,
+                            
+                            otv: item.otv ? parseFloat(Number(item.otv).toFixed(2)) : null,
                             otvType: item.otvType,
-                            oiv: item.oiv,
+                            oiv: item.oiv ? parseFloat(Number(item.oiv).toFixed(2)) : null,
                             oivType: item.oivType,
+                            
                             warehouseId: item.warehouseId || null,
                         };
                     })
@@ -325,31 +349,49 @@ export async function createInvoice(data: any) {
             };
             const invoice = await tx.invoice.create({ data: invoiceData });
 
-            // 5. StockMovement (IN) — Inbound stock for PURCHASE invoices
-            // Order guaranteed: runs AFTER invoice.create so invoice.id is available.
-            // Both FULL and PARTIAL modes enter here — NONE is explicitly skipped.
-            // Guard: items without both productId AND warehouseId are skipped silently.
-            if (validatedData.type === "PURCHASE" && validatedData.stockMovement !== "NONE") {
+            // 2b. Offer → CONVERTED (Atomik: fatura oluşunca teklif otomatik 'Faturalandı' olur)
+            if (validatedData.relatedOfferId) {
+                await tx.offer.update({
+                    where: { id: validatedData.relatedOfferId },
+                    data: { status: OfferStatus.CONVERTED },
+                });
+            }
+
+            // 3. Cari (Contact) Bakiye Güncellemesi (Tahakkuk)
+            const balanceChange = validatedData.type === "SALE" ? calculatedGrandTotal : -calculatedGrandTotal;
+            await tx.contact.update({
+                where: { id: contactId },
+                data: {
+                    currentBalance: { increment: balanceChange }
+                }
+            });
+
+            // Tahakkuk is recorded directly on contact.currentBalance.
+
+            // 4. Stok (Stock) Hareketleri & Anlık Miktar Güncellemeleri
+            if (validatedData.stockMovement !== "NONE") {
+                const stockType = validatedData.type === "SALE" ? "OUT" : "IN";
+                const qtyMultiplier = validatedData.type === "SALE" ? -1 : 1;
+
                 for (const item of resolvedItems) {
-                    // Single strict guard — no productId or no warehouseId → skip (service line or no-stock)
                     if (!item.productId || !item.warehouseId) continue;
 
-                    // Hareket Defteri (Audit Trail)
+                    // 4a. Hareket Logu (Audit Trail)
                     await tx.stockMovement.create({
                         data: {
-                            type: "IN",
+                            type: stockType,
                             quantity: Number(item.quantity),
                             productId: item.productId,
                             warehouseId: item.warehouseId,
                             invoiceId: invoice.id,
                             contactId: contactId,
-                            description: `Alış Faturası — ${finalNumber}`,
+                            description: validatedData.type === "SALE" 
+                                ? `Satış Faturası — ${finalNumber}` 
+                                : `Alış Faturası — ${finalNumber}`,
                         },
                     });
 
-                    // Anlık Bakiye (Double-Ledger Snapshot Sync)
-                    // Deponun fiziksel stoğunu aynı $transaction içinde güncelle.
-                    // create: ilk giriş ise yeni kayıt; update: zaten varsa üstüne ekle.
+                    // 4b. Depo Bazlı Anlık Miktar
                     await tx.warehouseStock.upsert({
                         where: {
                             productId_warehouseId: {
@@ -360,74 +402,66 @@ export async function createInvoice(data: any) {
                         create: {
                             productId: item.productId,
                             warehouseId: item.warehouseId,
-                            quantity: Number(item.quantity),
+                            quantity: Number(item.quantity) * qtyMultiplier,
                         },
                         update: {
-                            quantity: { increment: Number(item.quantity) },
+                            quantity: { increment: Number(item.quantity) * qtyMultiplier },
                         },
+                    });
+
+                    // 4c. Ürün Master Anlık Miktar
+                    // Prisma Product modelinde 'stock' adında bir core quantity tutuyorsak:
+                    // (Not: `Product` schema'nıza göre bu alanın varlığından eminiz, user bahsetti)
+                    await tx.product.update({
+                        where: { id: item.productId },
+                        data: {
+                            stock: { increment: Number(item.quantity) * qtyMultiplier }
+                        }
                     });
                 }
             }
 
-            // 4. Record Supplier/Customer Liability (Transparency Rule - Always Borçlandır)
-            // Fatura ödendi (PAID) olsa bile önce 'Borç' yansıtıyoruz ki Cari Ekstrede Fatura görünsün
-            await tx.contact.update({
-                where: { id: contactId },
-                data: {
-                    currentBalance: {
-                        increment: calculatedGrandTotal
-                    }
-                }
-            });
-
-            // 6. Record Financial Movement for the Invoice Itself (Mali Hareket Kaydı - Tahakkuk)
-            await tx.financialMovement.create({
-                data: {
-                    date: validatedData.date,
-                    amount: calculatedGrandTotal,
-                    type: validatedData.type === "PURCHASE" ? MovementType.OUT : MovementType.IN,
-                    status: MovementStatus.ACTIVE,
-                    contactId: contactId,
-                    invoiceId: invoice.id,
-                    description: validatedData.type === "PURCHASE"
-                        ? `Alacak - ${finalNumber} nolu Alış Faturası (PURCHASE)`
-                        : `Borç - ${finalNumber} nolu Satış Faturası`
-                }
-            });
-
-            // 7. Record Payment and Reconcile Balance if PAID (Mali Hareket Kaydı - Ödeme/Tahsilat)
+            // 5. Kasa/Banka (Ödeme/Tahsilat) ve Bakiye Kapatma
             if (validatedData.paymentStatus === PaymentStatus.PAID && validatedData.accountId) {
-                // Fatura ödendiği için bakiyeyi "ŞİMDİ" geri düşürüyoruz ki Cari Ekstrede "Ödeme" satırı da görünsün
+                // Cariyi kapatıyoruz ki borç tahsil edilmiş olsun
                 await tx.contact.update({
                     where: { id: contactId },
                     data: {
-                        currentBalance: {
-                            decrement: calculatedGrandTotal
-                        }
+                        currentBalance: { increment: -balanceChange }
                     }
                 });
 
-                // Banka/Kasa hareketi (Tahsilat/Ödeme İşlemi)
-                // UncheckedCreateInput: scalar FK'lar (contactId, accountId, invoiceId) doğrudan girilir.
-                const paymentData: Prisma.FinancialMovementUncheckedCreateInput = {
-                    date: validatedData.collectionDate || validatedData.date,
-                    amount: calculatedGrandTotal,
-                    type: validatedData.type === "PURCHASE" ? MovementType.OUT : MovementType.IN,
-                    status: MovementStatus.ACTIVE,
-                    contactId: contactId,
-                    accountId: validatedData.accountId,
-                    invoiceId: invoice.id,
-                    description: validatedData.type === "PURCHASE"
-                        ? (validatedData.paymentDescription || `Ödeme - ${finalNumber} nolu fatura ödemesi`)
-                        : (validatedData.paymentDescription || `Tahsilat - ${finalNumber} nolu fatura tahsilatı`)
-                };
-                await tx.financialMovement.create({ data: paymentData });
+                // Banka/Kasa bakiyesini fiilen güncelle
+                const accountChange = validatedData.type === "SALE" ? calculatedGrandTotal : -calculatedGrandTotal;
+                await tx.account.update({
+                    where: { id: validatedData.accountId },
+                    data: {
+                        balance: { increment: accountChange }
+                    }
+                });
+
+                // Banka/Kasa finans hareketi loglanıyor
+                await tx.financialMovement.create({
+                    data: {
+                        date: validatedData.collectionDate || validatedData.date,
+                        amount: calculatedGrandTotal,
+                        type: validatedData.type === "SALE" ? MovementType.IN : MovementType.OUT,
+                        status: MovementStatus.ACTIVE,
+                        contactId: contactId,
+                        accountId: validatedData.accountId,
+                        invoiceId: invoice.id,
+                        description: validatedData.type === "SALE" 
+                            ? (validatedData.paymentDescription || `Tahsilat - ${finalNumber} nolu fatura`)
+                            : (validatedData.paymentDescription || `Ödeme - ${finalNumber} nolu fatura`),
+                    }
+                });
             }
 
             return invoice;
         });
 
         revalidatePath("/invoices");
+        revalidatePath("/offers");
         revalidatePath("/contacts/[id]", "page");
         revalidatePath("/", "layout");
 
@@ -613,6 +647,17 @@ export async function getInvoiceById(id: string) {
                         warehouse: true,
                     },
                 },
+                financialMovements: {
+                    where: {
+                        status: "ACTIVE"
+                    },
+                    include: {
+                        account: true,
+                    },
+                    orderBy: {
+                        date: 'asc'
+                    }
+                }
             },
         });
 
@@ -671,104 +716,376 @@ export async function updateInvoicePersonnel(
     }
 }
 
+// --- REVERT HELPER (Geri Alma Mantığı) ---
+async function revertInvoiceEffects(tx: any, oldInvoice: any) {
+    // 1. Cari Bakiyeyi (Tahakkuk) Geri Al
+    // SATIŞ faturası bakiye artırmıştı, ALIS faturası bakiye düşürmüştü. Tersi uygulanır.
+    const reverseBalanceChange = oldInvoice.type === "SALE" ? -Number(oldInvoice.grandTotal) : Number(oldInvoice.grandTotal);
+    
+    await tx.contact.update({
+        where: { id: oldInvoice.contactId },
+        data: {
+            currentBalance: { increment: reverseBalanceChange }
+        }
+    });
+
+    // 2. Stok Hareketlerini Geri Al ve Sil
+    const stockMovements = await tx.stockMovement.findMany({
+        where: { invoiceId: oldInvoice.id }
+    });
+
+    for (const sm of stockMovements) {
+        // SALE -> OUT (stok düşmüştü). Revert -> Stok artmalı (+1)
+        // PURCHASE -> IN (stok artmıştı). Revert -> Stok düşmeli (-1)
+        const qtyMultiplierRevert = sm.type === "OUT" ? 1 : -1;
+
+        await tx.warehouseStock.update({
+            where: {
+                productId_warehouseId: {
+                    productId: sm.productId,
+                    warehouseId: sm.warehouseId,
+                }
+            },
+            data: { quantity: { increment: Number(sm.quantity) * qtyMultiplierRevert } }
+        });
+
+        await tx.product.update({
+            where: { id: sm.productId },
+            data: { stock: { increment: Number(sm.quantity) * qtyMultiplierRevert } }
+        });
+    }
+
+    await tx.stockMovement.deleteMany({
+        where: { invoiceId: oldInvoice.id }
+    });
+
+    // 3. Finansal Hareketleri (Kasa/Banka Tahsilatı ve Tahakkuk Logları) Geri Al ve Sil
+    const financialMovements = await tx.financialMovement.findMany({
+        where: { invoiceId: oldInvoice.id }
+    });
+
+    for (const fm of financialMovements) {
+        if (fm.accountId) {
+            // fm.type = IN -> SALE Tahsilatıydı (Hesap arttı). Revert -> Hesap düşmeli.
+            // fm.type = OUT -> PURCHASE Ödemesiydi (Hesap düştü). Revert -> Hesap artmalı.
+            const accountRevertChange = fm.type === "IN" ? -Number(fm.amount) : Number(fm.amount);
+            
+            await tx.account.update({
+                where: { id: fm.accountId },
+                data: { balance: { increment: accountRevertChange } }
+            });
+
+            // Cari Tahsilat İptali
+            const contactRevertChange = fm.type === "IN" ? Number(fm.amount) : -Number(fm.amount);
+            await tx.contact.update({
+                where: { id: fm.contactId },
+                data: { currentBalance: { increment: contactRevertChange } }
+            });
+        }
+    }
+
+    await tx.financialMovement.deleteMany({
+        where: { invoiceId: oldInvoice.id }
+    });
+}
+
+// --- FULL UPDATE INVOICE ACTION (Revert & Reapply Mimarisi) ---
+export async function updateInvoice(invoiceId: string, data: any) {
+    const validated = invoiceSchema.safeParse(data);
+    if (!validated.success) {
+        return { error: validated.error.flatten().fieldErrors };
+    }
+    const validatedData = validated.data;
+
+    try {
+        const result = await prisma.$transaction(async (tx) => {
+            // 1. REVERT: Eski faturayı çek ve etkilerini geri al
+            const oldInvoice = await tx.invoice.findUnique({
+                where: { id: invoiceId },
+                include: { items: true, financialMovements: true, stockMovements: true }
+            });
+            if (!oldInvoice) throw new Error("Fatura bulunamadı.");
+
+            await revertInvoiceEffects(tx, oldInvoice);
+
+            // Eski kalemleri sil (Yeni data ile baştan oluşturulacak)
+            await tx.invoiceItem.deleteMany({
+                where: { invoiceId: invoiceId }
+            });
+
+            // 2. REPROCESS & REAPPLY: (createInvoice ile birebir aynı güvenlik ve UBL mantığı)
+            let contactId = validatedData.contactId;
+
+            if (validatedData.customerMode === "NEW" && validatedData.newCustomer) {
+                const newContact = await tx.contact.create({
+                    data: {
+                        name: validatedData.newCustomer.name,
+                        email: validatedData.newCustomer.email,
+                        phone: validatedData.newCustomer.phone,
+                        taxId: validatedData.newCustomer.taxNumber,
+                        taxOffice: validatedData.newCustomer.taxOffice,
+                        address: validatedData.newCustomer.address,
+                        city: validatedData.newCustomer.city,
+                        district: validatedData.newCustomer.district,
+                        type: (validatedData.type === "PURCHASE" ? ContactType.VENDOR : ContactType.CUSTOMER),
+                    }
+                });
+                contactId = newContact.id;
+            }
+
+            if (!contactId) throw new Error("Müşteri seçilmeli veya oluşturulmalıdır.");
+
+            const calculatedServerTotals = calculateDocumentTotals({
+                ...validatedData,
+                generalDiscount: validatedData.generalDiscount || 0,
+                generalDiscountType: (validatedData.generalDiscountType || "PERCENT") as "PERCENT" | "AMOUNT",
+                tevkifatRate: validatedData.tevkifatRate || 0,
+                withholdingRate: validatedData.withholdingRate || 0,
+                items: validatedData.items || []
+            });
+
+            // ZERO-TRUST: All totals come exclusively from calculateDocumentTotals.
+            // generalDiscount is already applied BEFORE VAT via pro-rata distribution inside math.ts.
+            // DO NOT re-calculate generalDiscountAmount here — that caused double subtraction.
+            const calculatedSubTotal    = Math.round((Number(calculatedServerTotals.subTotal)         || 0) * 100) / 100;
+            const calculatedTaxTotal    = Math.round((Number(calculatedServerTotals.taxTotal)          || 0) * 100) / 100;
+            const calculatedGrandTotal  = Math.round((Number(calculatedServerTotals.grandTotal)        || 0) * 100) / 100;
+            const discountAmount        = Math.round((Number(calculatedServerTotals.discountTotal)     || 0) * 100) / 100;
+            const whAmount              = Math.round((Number(calculatedServerTotals.withholdingAmount)  || 0) * 100) / 100;
+            const tevkifatAmt           = Math.round((Number(calculatedServerTotals.tevkifatAmount)    || 0) * 100) / 100;
+
+            const resolvedItems = await Promise.all(
+                validatedData.items.map(async (item) => {
+                    const mutableItem = { ...item };
+                    if (!mutableItem.productId && mutableItem.productName?.trim()) {
+                        const nameSlug = mutableItem.productName.trim().toLowerCase().replace(/[^a-z0-9]/g, "-").slice(0, 20);
+                        const sku = `AUTO-${crypto.randomUUID().split("-")[0].toUpperCase()}-${nameSlug}`;
+                        const newProduct = await tx.product.create({
+                            data: {
+                                name: mutableItem.productName.trim(),
+                                unit: mutableItem.unit ?? "Adet",
+                                purchasePrice: Number(mutableItem.unitPrice) || 0,
+                                sellingPrice: 0,
+                                taxRate: Number(mutableItem.taxRate) || 0,
+                                sku,
+                            },
+                        });
+                        mutableItem.productId = newProduct.id;
+                    }
+                    return mutableItem;
+                })
+            );
+
+            const invoiceData: Prisma.InvoiceUncheckedUpdateInput = {
+                type: validatedData.type || InvoiceType.SALE,
+                date: validatedData.date,
+                dueDate: validatedData.dueDate,
+                contactId: contactId!,
+                currency: validatedData.currency,
+                title: validatedData.title,
+                paymentTerms: validatedData.paymentTerms,
+                notes: validatedData.notes,
+
+                subTotal: calculatedSubTotal,
+                taxTotal: calculatedTaxTotal,
+                grandTotal: calculatedGrandTotal,
+                discountTotal: discountAmount,
+
+                withholdingRate: validatedData.withholdingRate ? parseFloat(Number(validatedData.withholdingRate).toFixed(2)) : null,
+                withholdingAmount: whAmount,
+
+                generalDiscount: validatedData.generalDiscount ? parseFloat(Number(validatedData.generalDiscount).toFixed(2)) : null,
+                generalDiscountType: validatedData.generalDiscountType,
+                tevkifatRate: validatedData.tevkifatRate ? parseInt(String(validatedData.tevkifatRate), 10) : null,
+                tevkifatAmount: tevkifatAmt,
+
+                salesCategoryId: validatedData.salesCategoryId,
+                personnelId: validatedData.personnelId,
+
+                priceListId: validatedData.priceListId,
+                eInvoiceSeries: validatedData.eInvoiceSeries,
+                eInvoiceSequence: validatedData.eInvoiceSequence,
+                orderNo: validatedData.orderNo,
+                orderDate: validatedData.orderDate,
+                stockStatus: validatedData.stockMovement,
+
+                status: validatedData.paymentStatus,
+                accountId: validatedData.accountId || null,
+                paidAmount: validatedData.paymentStatus === PaymentStatus.PAID ? parseFloat(calculatedGrandTotal.toFixed(2)) : 0,
+                remainingBalance: validatedData.paymentStatus === PaymentStatus.PAID ? 0 : parseFloat(calculatedGrandTotal.toFixed(2)),
+
+                items: {
+                    create: resolvedItems.map((item) => {
+                        const quantity = parseFloat(Number(item.quantity || 0).toFixed(2));
+                        const unitPrice = parseFloat(Number(item.unitPrice || 0).toFixed(2));
+                        const taxRate = parseFloat(Number(item.taxRate || 0).toFixed(2));
+
+                        const baseAmount = quantity * unitPrice;
+                        const taxAmount = (baseAmount * taxRate) / 100;
+                        const totalAmount = parseFloat((baseAmount + taxAmount).toFixed(2));
+
+                        return {
+                            productId: item.productId!,
+                            quantity,
+                            unitPrice,
+                            taxRate,
+                            taxAmount: parseFloat(taxAmount.toFixed(2)),
+                            totalAmount,
+                            discount1: item.discount1 ? parseFloat(Number(item.discount1).toFixed(2)) : null,
+                            discount1Type: item.discount1Type,
+                            discount2: item.discount2 ? parseFloat(Number(item.discount2).toFixed(2)) : null,
+                            discount2Type: item.discount2Type,
+                            discount3: item.discount3 ? parseFloat(Number(item.discount3).toFixed(2)) : null,
+                            discount3Type: item.discount3Type,
+                            description: item.description || null,
+                            otv: item.otv ? parseFloat(Number(item.otv).toFixed(2)) : null,
+                            otvType: item.otvType,
+                            oiv: item.oiv ? parseFloat(Number(item.oiv).toFixed(2)) : null,
+                            oivType: item.oivType,
+                            warehouseId: item.warehouseId || null,
+                        };
+                    })
+                }
+            };
+
+            const updatedInvoice = await tx.invoice.update({ 
+                where: { id: invoiceId },
+                data: invoiceData 
+            });
+
+            // 3. REAPPLY: (Yeni stok, hareket ve bakiye etkilerini yarat)
+            const balanceChange = validatedData.type === "SALE" ? calculatedGrandTotal : -calculatedGrandTotal;
+            await tx.contact.update({
+                where: { id: contactId },
+                data: { currentBalance: { increment: balanceChange } }
+            });
+
+            // Tahakkuk is recorded directly on contact.currentBalance.
+
+            // Stok Reapply
+            if (validatedData.stockMovement !== "NONE") {
+                const stockType = validatedData.type === "SALE" ? "OUT" : "IN";
+                const qtyMultiplier = validatedData.type === "SALE" ? -1 : 1;
+
+                for (const item of resolvedItems) {
+                    if (!item.productId || !item.warehouseId) continue;
+
+                    await tx.stockMovement.create({
+                        data: {
+                            type: stockType,
+                            quantity: Number(item.quantity),
+                            productId: item.productId,
+                            warehouseId: item.warehouseId,
+                            invoiceId: updatedInvoice.id,
+                            contactId: contactId,
+                            description: validatedData.type === "SALE" 
+                                ? `Satış Faturası Güncelleme — ${updatedInvoice.invoiceNumber}` 
+                                : `Alış Faturası Güncelleme — ${updatedInvoice.invoiceNumber}`,
+                        },
+                    });
+
+                    await tx.warehouseStock.upsert({
+                        where: {
+                            productId_warehouseId: { productId: item.productId, warehouseId: item.warehouseId },
+                        },
+                        create: { productId: item.productId, warehouseId: item.warehouseId, quantity: Number(item.quantity) * qtyMultiplier },
+                        update: { quantity: { increment: Number(item.quantity) * qtyMultiplier } },
+                    });
+
+                    await tx.product.update({
+                        where: { id: item.productId },
+                        data: { stock: { increment: Number(item.quantity) * qtyMultiplier } }
+                    });
+                }
+            }
+
+            // Ödeme Reapply
+            if (validatedData.paymentStatus === PaymentStatus.PAID && validatedData.accountId) {
+                await tx.contact.update({
+                    where: { id: contactId },
+                    data: { currentBalance: { increment: -balanceChange } }
+                });
+
+                const accountChange = validatedData.type === "SALE" ? calculatedGrandTotal : -calculatedGrandTotal;
+                await tx.account.update({
+                    where: { id: validatedData.accountId },
+                    data: { balance: { increment: accountChange } }
+                });
+
+                await tx.financialMovement.create({
+                    data: {
+                        date: validatedData.collectionDate || validatedData.date,
+                        amount: calculatedGrandTotal,
+                        type: validatedData.type === "SALE" ? MovementType.IN : MovementType.OUT,
+                        status: MovementStatus.ACTIVE,
+                        contactId: contactId,
+                        accountId: validatedData.accountId,
+                        invoiceId: updatedInvoice.id,
+                        description: validatedData.type === "SALE" 
+                            ? (validatedData.paymentDescription || `Tahsilat - ${updatedInvoice.invoiceNumber} nolu fatura`)
+                            : (validatedData.paymentDescription || `Ödeme - ${updatedInvoice.invoiceNumber} nolu fatura`),
+                    }
+                });
+            }
+
+            return updatedInvoice;
+        });
+
+        revalidatePath("/invoices");
+        revalidatePath("/contacts/[id]", "page");
+        revalidatePath("/", "layout");
+
+        return { success: true, data: serialize(result) };
+    } catch (error: any) {
+        console.error("Fatura güncellenirken hata:", error);
+        return { error: error.message || "Fatura güncellenemedi." };
+    }
+}
+
+// --- DELETE INVOICE ACTION (Revert Mimarisi) ---
 export async function deleteInvoice(invoiceId: string): Promise<ActionResponse> {
     try {
         await prisma.$transaction(async (tx) => {
             const invoice = await tx.invoice.findUnique({
-                where: { id: invoiceId }
+                where: { id: invoiceId },
+                include: { items: true, financialMovements: true, stockMovements: true }
             });
 
             if (!invoice) throw new Error("Fatura bulunamadı.");
 
-            // 1. Fatura Borç/Alacak Kaydının İptali (Debt Reversal "Transparency" Kuralı)
-            // Sistem daima totali ekleyip totali geri çıkarttığı için (veya hiç çıkartmadığı için)
-            // silme anında, faturanın şu anki "Kalan Bakiye"sini geri almak matematiksel kesinlik sağlar. 
-            // Örneğin fatura 1000 TL, 400 TL ödendi: Kalan 600 TL. Faturayı silersek cariye 600 TL geri yansımalıdır.
-            if (Number(invoice.remainingBalance) > 0) {
-                await tx.contact.update({
-                    where: { id: invoice.contactId },
-                    data: {
-                        currentBalance: {
-                            decrement: invoice.remainingBalance
-                        }
-                    }
-                });
-            }
+            // Öncellikle stok/finansal etkileri tamamen temizle (Revert)
+            await revertInvoiceEffects(tx, invoice);
 
-            // 2. Mali Hareketleri İptal Et (IFRS Audit Trail: CANCELLED Statüsü ve Ters Kayıt - Reversal)
-            // Orijinal hareketleri ASLA sıfırlamıyoruz veya silmiyoruz.
-            // Status alanını "CANCELLED" yapıyor ve ters yönlü (REVERSAL) yeni bir kayıt ekliyoruz.
-            const movements = await tx.financialMovement.findMany({
+            // Kalemleri veritabanından sil (Cascade delete kapalıysa diye güvenli silme)
+            await tx.invoiceItem.deleteMany({
                 where: { invoiceId: invoice.id }
             });
 
-            if (movements.length > 0) {
-                // Typed variables: explicitly picks the correct Prisma input branch, no XOR ambiguity.
-                const cancelData: Prisma.FinancialMovementUpdateManyMutationInput = {
-                    status: MovementStatus.CANCELLED,
-                    description: "İPTAL EDİLMİŞTİR",
-                };
-                await tx.financialMovement.updateMany({
-                    where: { invoiceId: invoice.id },
-                    data: cancelData,
-                });
-
-                // Ters kayıt (Reversal) — batch insert, period matching
-                // CreateManyInput uses scalar FKs directly — no XOR ambiguity.
-                const reversalMovements: Prisma.FinancialMovementCreateManyInput[] = movements.map(mov => ({
-                    date: mov.date,
-                    amount: mov.amount,
-                    type: mov.type === MovementType.IN ? MovementType.OUT : MovementType.IN,
-                    status: MovementStatus.REVERSAL,
-                    contactId: mov.contactId,
-                    accountId: mov.accountId,
-                    invoiceId: mov.invoiceId,
-                    description: `TERS KAYIT - İptal edilen Fatura: ${invoice.invoiceNumber}`
-                }));
-
-                await tx.financialMovement.createMany({ data: reversalMovements });
-
-                // --- ACCOUNT BALANCE RESTORATION (Kasa Geri Alma Kuralı) ---
-                // Eğer iptal edilen faturaya ait bir ödeme/tahsilat (accountId içeren movement) varsa,
-                // parayı hesaba geri iade etmeliyiz.
-                for (const mov of movements) {
-                    if (mov.accountId) {
-                        // Eğer orijinal movement OUT (Ödeme) ise, hesabı INCREMENT (Geri İade) ediyoruz.
-                        // Eğer orijinal movement IN (Tahsilat) ise, hesabı DECREMENT (Geri İade) ediyoruz.
-                        const isOut = mov.type === MovementType.OUT;
-                        await tx.account.update({
-                            where: { id: mov.accountId },
-                            data: {
-                                balance: {
-                                    [isOut ? 'increment' : 'decrement']: mov.amount
-                                }
-                            }
-                        });
-                    }
-                }
-            }
-
-            // 3. Status güncellemesi ile Cancelled mantığı (Silmek Yok!)
-            // Veri tabanında hiçbir finansal iz silinemeyeceği için, Fatura ana tablosunu ve kalemlerini silmez, status alanını CANCELLED yaparız.
-            await tx.invoice.update({
-                where: { id: invoice.id },
-                data: {
-                    status: PaymentStatus.CANCELLED
-                }
+            // Son olarak ana faturayı sil
+            await tx.invoice.delete({
+                where: { id: invoice.id }
             });
+
+            // ——— ERP KURALI: Fatura silinince bağlı teklifi İPTAL et ———
+            // Nadir ama kritik senaryo: hatalı fatura oluşturuldu, silindi. İlgili teklif
+            // artık geçersiz olduğundan CANCELLED durumuna geçer (tekrar faturalanmaz).
+            const relatedOfferId = (invoice as any).relatedOfferId;
+            if (relatedOfferId) {
+                await tx.offer.update({
+                    where: { id: relatedOfferId },
+                    data: { status: OfferStatus.CANCELLED },
+                });
+            }
         });
 
         revalidatePath("/invoices");
         revalidatePath("/contacts");
-        return { success: true, message: "Fatura başarıyla iptal edildi. Ters kayıt (Reversal) ve Audit Trail işlemleri işlendi." };
+        return { success: true, message: "Fatura ve tüm muhasebe/stok etkileri başarıyla silindi." };
     } catch (error: any) {
-        console.error("Fatura iptali/silmesi başarısız:", error);
-
-        // Error handling requested by spec: "Bakiye güncelleme hatası alınırsa..."
-        if (error?.code === 'P2034' || error.message.includes("Deadlock")) {
-            return { success: false, error: "Finansal kilitlenme tespiti: Cariye ait başka bir işlem devam ediyor, bakiye güncellenemedi. Lütfen tekrar deneyin." }
+        console.error("Fatura silmesi başarısız:", error);
+        if (error?.code === 'P2034' || error?.message?.includes("Deadlock")) {
+            return { success: false, error: "Finansal kilitlenme tespiti: Cariye ait başka bir işlem devam ediyor, lütfen tekrar deneyin." }
         }
-
         return { success: false, error: error.message || "Fatura silinirken finansal bir hata oluştu." };
     }
 }

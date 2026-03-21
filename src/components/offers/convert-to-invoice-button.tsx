@@ -1,11 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { ArrowRightLeft, CheckCircle2, Loader2 } from "lucide-react";
-import { toast } from "sonner";
-import { convertOfferToInvoice } from "@/lib/actions/offers";
+import { useState } from "react";
 
 interface ConvertToInvoiceButtonProps {
     offerId: string;
@@ -14,19 +12,11 @@ interface ConvertToInvoiceButtonProps {
 
 export function ConvertToInvoiceButton({ offerId, isConverted }: ConvertToInvoiceButtonProps) {
     const router = useRouter();
-    const [isPending, startTransition] = useTransition();
+    const [loading, setLoading] = useState(false);
 
     const handleConvert = () => {
-        startTransition(async () => {
-            const result = await convertOfferToInvoice(offerId);
-
-            if (result.success && result.invoiceId) {
-                toast.success("Teklif başarıyla faturaya dönüştürüldü!");
-                router.push(`/invoices/${result.invoiceId}`);
-            } else {
-                toast.error(result.error || "Dönüştürme işlemi başarısız oldu.");
-            }
-        });
+        setLoading(true);
+        router.push(`/invoices/new?fromOfferId=${offerId}`);
     };
 
     if (isConverted) {
@@ -46,14 +36,14 @@ export function ConvertToInvoiceButton({ offerId, isConverted }: ConvertToInvoic
         <Button
             className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm font-medium"
             onClick={handleConvert}
-            disabled={isPending}
+            disabled={loading}
         >
-            {isPending ? (
+            {loading ? (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
             ) : (
                 <ArrowRightLeft className="h-4 w-4 mr-2" />
             )}
-            {isPending ? "Dönüştürülüyor..." : "Faturaya Dönüştür"}
+            {loading ? "Yönlendiriliyor..." : "Faturaya Dönüştür"}
         </Button>
     );
 }

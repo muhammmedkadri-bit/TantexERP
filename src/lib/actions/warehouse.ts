@@ -43,6 +43,7 @@ export async function getWarehouses() {
                 id: warehouse.id,
                 name: warehouse.name,
                 address: warehouse.address,
+                isDefault: warehouse.isDefault,
                 totalProducts,
                 totalQuantity,
                 totalValue,
@@ -110,11 +111,13 @@ export async function getWarehouseDetails(id: string) {
         // Map stocks for table view
         const stocks = warehouse.stocks.map(stock => ({
             id: stock.id,
+            productId: stock.productId,
             productName: stock.product.name,
             sku: stock.product.sku,
             quantity: Number(stock.quantity),
             unit: stock.product.unit,
             purchasePrice: Number(stock.product.purchasePrice) || 0,
+            taxRate: Number(stock.product.taxRate) || 0,
             totalValue: (Number(stock.product.purchasePrice) || 0) * Number(stock.quantity)
         }));
 
@@ -195,29 +198,37 @@ export async function getWarehouseStock(warehouseId: string, productId: string) 
 }
 
 /**
- * Returns the ID of the default warehouse ("Ana Depo").
- * If no warehouse exists, creates one.
+ * Returns the ID of the default warehouse.
+ * Priority: isDefault flag → name match → oldest → auto-create.
  */
 export async function getDefaultWarehouseId() {
     try {
-        // 1. Try to find "Ana Depo" or "Merkez Depo" first
+        // 1. Prefer the warehouse flagged as default
         let warehouse = await prisma.warehouse.findFirst({
-            where: { name: { in: ["Ana Depo", "Merkez Depo"] } }
+            where: { isDefault: true }
         });
 
-        // 2. If not found by name, take the very first one created
+        // 2. Fallback: find by well-known names
+        if (!warehouse) {
+            warehouse = await prisma.warehouse.findFirst({
+                where: { name: { in: ["Ana Depo", "Merkez Depo"] } }
+            });
+        }
+
+        // 3. Fallback: oldest warehouse
         if (!warehouse) {
             warehouse = await prisma.warehouse.findFirst({
                 orderBy: { createdAt: 'asc' }
             });
         }
 
-        // 3. If ABSOLUTELY no warehouse exists, create "Ana Depo"
+        // 4. If no warehouse at all — auto-create
         if (!warehouse) {
             warehouse = await prisma.warehouse.create({
                 data: {
                     name: "Ana Depo",
-                    address: "Otomatik Oluşturuldu (Sistem Başlangıcı)"
+                    address: "Otomatik Oluşturuldu (Sistem Başlangıcı)",
+                    isDefault: true,
                 }
             });
         }
@@ -228,3 +239,206 @@ export async function getDefaultWarehouseId() {
         throw new Error("Varsayılan depo bulunamadı ve oluşturulamadı.");
     }
 }
+
+// ─── Financial Stats per Warehouse ───────────────────────────────────────────
+export async function getWarehousesWithStats() {
+    try {
+        const thirtyDaysAgo = new Date();
+        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+        const warehouses = await prisma.warehouse.findMany({
+            include: {
+                stocks: {
+                    where: { quantity: { gt: 0 } },
+                    include: {
+                        product: {
+                            select: { purchasePrice: true, sellingPrice: true },
+                        },
+                    },
+                },
+                stockMovements: {
+                    where: {
+                        type: "OUT",
+                        createdAt: { gte: thirtyDaysAgo },
+                        invoice: { type: "SALE" },
+                    },
+                    include: {
+                        product: { select: { sellingPrice: true } },
+                    },
+                },
+            },
+            orderBy: { createdAt: "asc" },
+        });
+
+        const result = warehouses.map((warehouse) => {
+            const totalVariety = warehouse.stocks.length;
+
+            const totalCost = parseFloat(
+                warehouse.stocks
+                    .reduce((sum, s) => sum + Number(s.quantity) * (Number(s.product.purchasePrice) || 0), 0)
+                    .toFixed(2)
+            );
+
+            const lastMonthRevenue = parseFloat(
+                warehouse.stockMovements
+                    .reduce((sum, sm) => sum + Number(sm.quantity) * (Number(sm.product.sellingPrice) || 0), 0)
+                    .toFixed(2)
+            );
+
+            return {
+                id: warehouse.id,
+                name: warehouse.name,
+                address: warehouse.address,
+                isDefault: warehouse.isDefault,
+                totalVariety,
+                totalCost,
+                lastMonthRevenue,
+            };
+        });
+
+        return serialize(result);
+    } catch (error) {
+        console.error("Failed to fetch warehouse stats:", error);
+        return serialize([]);
+    }
+}
+
+// ─── Set Default Warehouse (atomic) ──────────────────────────────────────────
+export async function setDefaultWarehouse(id: string) {
+    try {
+        await prisma.$transaction([
+            prisma.warehouse.updateMany({ data: { isDefault: false } }),
+            prisma.warehouse.update({ where: { id }, data: { isDefault: true } }),
+        ]);
+        revalidatePath("/products/warehouses");
+        return { success: true };
+    } catch (error) {
+        console.error("Failed to set default warehouse:", error);
+        return { error: "Varsayılan depo ayarlanamadı." };
+    }
+}
+
+// ─── Adjust Stock (Inventory Count / Sayım) ───────────────────────────────────
+export async function adjustStock(
+    warehouseId: string,
+    productId: string,
+    realQuantity: number,
+    reason: string
+): Promise<{ success: true } | { error: string }> {
+    try {
+        await prisma.$transaction(async (tx) => {
+            // 1. Get current stock record
+            const stock = await tx.warehouseStock.findFirst({
+                where: { warehouseId, productId },
+            });
+
+            const currentQty = stock ? Number(stock.quantity) : 0;
+            const diff = realQuantity - currentQty;
+
+            if (diff === 0) return; // Nothing to do
+
+            const movementType = diff > 0 ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT";
+
+            // 2. Upsert the warehouse stock
+            await tx.warehouseStock.upsert({
+                where: {
+                    productId_warehouseId: { productId, warehouseId },
+                },
+                create: {
+                    warehouseId,
+                    productId,
+                    quantity: realQuantity,
+                },
+                update: {
+                    quantity: realQuantity,
+                },
+            });
+
+            // 3. Create the movement log
+            await tx.stockMovement.create({
+                data: {
+                    type: movementType,
+                    quantity: Math.abs(diff),
+                    productId,
+                    warehouseId,
+                    description: reason || "Fiziksel sayım düzeltmesi",
+                },
+            });
+        });
+
+        revalidatePath(`/products/warehouses/${warehouseId}`);
+        return { success: true };
+    } catch (error) {
+        console.error("adjustStock failed:", error);
+        return { error: "Stok sayımı kaydedilemedi." };
+    }
+}
+
+// ─── Transfer Stock (Depot to Depot) ─────────────────────────────────────────
+export async function transferStock(
+    fromWarehouseId: string,
+    toWarehouseId: string,
+    productId: string,
+    quantity: number,
+    notes: string
+): Promise<{ success: true } | { error: string }> {
+    try {
+        await prisma.$transaction(async (tx) => {
+            // 1. Validate source stock
+            const sourceStock = await tx.warehouseStock.findFirst({
+                where: { warehouseId: fromWarehouseId, productId },
+            });
+
+            const currentQty = sourceStock ? Number(sourceStock.quantity) : 0;
+            if (currentQty < quantity) {
+                throw new Error(`Yetersiz stok. Mevcut: ${currentQty}, Talep: ${quantity}`);
+            }
+
+            // 2. Decrease source warehouse
+            await tx.warehouseStock.update({
+                where: { productId_warehouseId: { productId, warehouseId: fromWarehouseId } },
+                data: { quantity: { decrement: quantity } },
+            });
+
+            // 3. Upsert destination warehouse
+            await tx.warehouseStock.upsert({
+                where: { productId_warehouseId: { productId, warehouseId: toWarehouseId } },
+                create: { warehouseId: toWarehouseId, productId, quantity },
+                update: { quantity: { increment: quantity } },
+            });
+
+            const description = notes || `${fromWarehouseId} → ${toWarehouseId} transferi`;
+
+            // 4. Create TRANSFER_OUT movement in source
+            await tx.stockMovement.create({
+                data: {
+                    type: "TRANSFER_OUT",
+                    quantity,
+                    productId,
+                    warehouseId: fromWarehouseId,
+                    description,
+                },
+            });
+
+            // 5. Create TRANSFER_IN movement in destination
+            await tx.stockMovement.create({
+                data: {
+                    type: "TRANSFER_IN",
+                    quantity,
+                    productId,
+                    warehouseId: toWarehouseId,
+                    description,
+                },
+            });
+        });
+
+        revalidatePath(`/products/warehouses/${fromWarehouseId}`);
+        revalidatePath(`/products/warehouses/${toWarehouseId}`);
+        return { success: true };
+    } catch (error) {
+        const msg = error instanceof Error ? error.message : "Transfer gerçekleştirilemedi.";
+        console.error("transferStock failed:", error);
+        return { error: msg };
+    }
+}
+

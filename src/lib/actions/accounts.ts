@@ -106,7 +106,7 @@ export async function getAccountMovements(accountId?: string) {
         const movements = await prisma.financialMovement.findMany({
             where: accountId
                 ? { accountId } // Specific account
-                : { accountId: { not: null } }, // ALL Cash/Bank transactions (exclude Accruals/Unpaid)
+                : {}, // ALL Cash/Bank transactions
             include: {
                 contact: {
                     select: {

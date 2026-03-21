@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
     Table,
     TableBody,
@@ -13,7 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import Link from "next/link";
 import { format } from "date-fns";
 import { tr } from "date-fns/locale";
-import { FileText, CheckCircle2, Pencil, FileSignature } from "lucide-react";
+import { FileText, CheckCircle2, Pencil, FileSignature, ChevronDown, ChevronUp, ChevronsUpDown } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { DynamicIcon } from "@/components/ui/dynamic-icon";
@@ -35,6 +36,10 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
 import { DatePickerWheel } from "@/components/ui/date-picker-wheel";
+import { CreatableCombobox } from "@/components/ui/creatable-combobox";
+import { CategoryQuickCreateDialog } from "@/components/categories/category-quick-create-dialog";
+import { OdemeModal, OdemeInvoice } from "./odeme-modal";
+import { getPaymentThreshold } from "@/lib/utils/payment-utils";
 
 interface Invoice {
     id: string;
@@ -46,6 +51,7 @@ interface Invoice {
     paidAmount?: number;
     remainingBalance?: number;
     status?: string;
+    currency?: string;
     contact: {
         name: string;
     };
@@ -73,13 +79,142 @@ interface PurchaseInvoicesTableProps {
     personnel?: Array<{ id: string; name: string; color?: string | null; icon?: string | null }>;
 }
 
+// ─── Sortable Header ──────────────────────────────────────────────────────────
+
+function SortableHeader({
+    label,
+    sortKey,
+    sortConfig,
+    onSort,
+    className,
+    align = "left",
+}: {
+    label: string | React.ReactNode;
+    sortKey: string;
+    sortConfig: { key: string; direction: "asc" | "desc" };
+    onSort: (key: string) => void;
+    className?: string;
+    align?: "left" | "right" | "center";
+}) {
+    const isActive = sortConfig.key === sortKey;
+    const Icon = isActive
+        ? sortConfig.direction === "asc"
+            ? ChevronUp
+            : ChevronDown
+        : ChevronsUpDown;
+
+    const containerClasses = align === "right"
+        ? "flex items-center justify-end gap-1.5"
+        : align === "center"
+            ? "flex items-center justify-center gap-1.5"
+            : "flex items-center justify-start gap-1.5";
+
+    const safeClassName = className ? className.replace(/text-zinc-\d+/g, "") : "";
+
+    return (
+        <TableHead
+            className={`cursor-pointer select-none group transition-colors duration-200 ${
+                isActive ? "text-red-600" : "text-muted-foreground hover:text-foreground"
+            } ${safeClassName}`}
+            onClick={() => onSort(sortKey)}
+        >
+            <div className={containerClasses}>
+                {label}
+                <Icon
+                    className={`h-3.5 w-3.5 transition-opacity ${
+                        isActive ? "opacity-100" : "opacity-30 group-hover:opacity-60"
+                    }`}
+                />
+            </div>
+        </TableHead>
+    );
+}
+
 export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = [], personnel = [] }: PurchaseInvoicesTableProps) {
     const router = useRouter();
     const [loading, setLoading] = useState<string | null>(null);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
+    // Hızlı Kategori & Personel Modalı State (Bulk Menu İçin)
+    const [quickCategoryOpen, setQuickCategoryOpen] = useState(false);
+    const [quickCategoryInitialName, setQuickCategoryInitialName] = useState("");
+    const [quickPersonnelOpen, setQuickPersonnelOpen] = useState(false);
+    const [quickPersonnelInitialName, setQuickPersonnelInitialName] = useState("");
+
+    // Ödeme Modalı State
+    const [odemeOpen, setOdemeOpen] = useState(false);
+    const [odemeInvoice, setOdemeInvoice] = useState<OdemeInvoice | null>(null);
+
+    const openOdeme = () => {
+        if (selectedIds.length !== 1) {
+            toast.warning("Ödeme eklemek için lütfen sadece tek bir fatura seçin.");
+            return;
+        }
+        const invoice = invoices.find(inv => inv.id === selectedIds[0]);
+        if (invoice) {
+            setOdemeInvoice({
+                id: invoice.id,
+                invoiceNumber: invoice.invoiceNumber,
+                title: invoice.title,
+                grandTotal: invoice.grandTotal,
+                paidAmount: invoice.paidAmount,
+                remainingBalance: invoice.remainingBalance,
+                contact: { name: invoice.contact.name }
+            });
+            setOdemeOpen(true);
+        }
+    };
+
+    // Optimistic Local State for Inline Creation
+    const [localSalesCategories, setLocalSalesCategories] = useState(salesCategories || []);
+    const [localPersonnel, setLocalPersonnel] = useState(personnel || []);
+
     // Calendar Popover State
     const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+
+    // Sorting State
+    const [sortConfig, setSortConfig] = useState<{ key: string; direction: "asc" | "desc" }>({
+        key: "date",
+        direction: "desc"
+    });
+
+    const handleSort = (key: string) => {
+        setSortConfig(current => ({
+            key,
+            direction: current.key === key && current.direction === "asc" ? "desc" : "asc"
+        }));
+    };
+
+    // Filter and Sort Data
+    const sortedInvoices = useMemo(() => {
+        const sortableInvoices = [...invoices];
+        
+        sortableInvoices.sort((a, b) => {
+            const direction = sortConfig.direction === "asc" ? 1 : -1;
+            
+            switch (sortConfig.key) {
+                case "invoiceNumber":
+                    return direction * (a.invoiceNumber || "").localeCompare(b.invoiceNumber || "");
+                case "customer":
+                    return direction * (a.contact?.name || "").localeCompare(b.contact?.name || "");
+                case "date":
+                    return direction * (new Date(a.date).getTime() - new Date(b.date).getTime());
+                case "dueDate": {
+                    const aDate = a.dueDate ? new Date(a.dueDate).getTime() : 0;
+                    const bDate = b.dueDate ? new Date(b.dueDate).getTime() : 0;
+                    return direction * (aDate - bDate);
+                }
+                case "grandTotal":
+                    return direction * ((Number(a.grandTotal) || 0) - (Number(b.grandTotal) || 0));
+                case "status":
+                    return direction * (a.status || "").localeCompare(b.status || "");
+                default:
+                    return 0;
+            }
+        });
+        
+        return sortableInvoices;
+    }, [invoices, sortConfig]);
 
     const handleSelectAll = (checked: boolean) => {
         if (checked) {
@@ -145,15 +280,15 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
                 );
             case "PARTIAL":
                 return (
-                    <Badge className={cn(baseClass, "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-50")}>
+                    <Badge className={cn(baseClass, "bg-orange-50 text-orange-700 border-orange-200 hover:bg-orange-50")}>
                         Kısmi Ödendi
                     </Badge>
                 );
             case "UNPAID":
             default:
                 return (
-                    <Badge className={cn(baseClass, "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-50")}>
-                        Ödenmedi
+                    <Badge className={cn(baseClass, "bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-50")}>
+                        Bekliyor
                     </Badge>
                 );
         }
@@ -161,99 +296,167 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
 
     const isAllSelected = invoices.length > 0 && selectedIds.length === invoices.length;
 
+    const isPaymentDisabled = selectedIds.some(id => {
+        const inv = invoices.find(i => i.id === id);
+        if (!inv) return false;
+        if (inv.status === "PAID") return true;
+        const remaining = inv.remainingBalance ?? (Number(inv.grandTotal) - (inv.paidAmount ?? 0));
+        const threshold = getPaymentThreshold(inv.currency);
+        return remaining <= threshold;
+    });
+
     // --- BULK ACTION BAR COMPONENT ---
     const BulkActionBar = () => (
-        <div className="flex items-center gap-1 animate-in fade-in slide-in-from-left-2 duration-300 py-1 px-1.5 bg-zinc-50 border border-zinc-200 rounded-lg shadow-sm">
-            <div className="px-3 h-10 flex items-center bg-white border border-zinc-200 rounded-md text-sm font-medium text-zinc-700 shadow-sm mr-1 shrink-0">
-                {selectedIds.length} seçili
+        <div className="flex items-center gap-1.5 py-1 px-1.5 bg-background/80 backdrop-blur-md border border-border/60 rounded-xl shadow-sm shadow-black/5">
+            <div className="px-3 h-9 flex items-center bg-zinc-100/80 border border-zinc-200/60 rounded-lg text-sm font-medium text-zinc-700 shrink-0 gap-1.5">
+                <span className="text-zinc-900 font-semibold">{selectedIds.length}</span>
+                <span className="text-zinc-500 font-normal">seçili</span>
             </div>
 
-            {/* Kategori Değiştir */}
-            <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" className="h-10 px-3 text-zinc-600 font-medium text-sm">
-                        <Tag className="w-4 h-4 mr-2 text-muted-foreground" />
-                        Kategori Değiştir
-                    </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-[200px]">
-                    <DropdownMenuLabel>Kategori Seçin</DropdownMenuLabel>
-                    <DropdownMenuItem onClick={() => handleBulkUpdate("category", null)}>
-                        <div className="flex items-center gap-2 text-muted-foreground">
-                            - Kategoriyi Temizle
-                        </div>
-                    </DropdownMenuItem>
-                    {salesCategories.map((cat) => (
-                        <DropdownMenuItem key={cat.id} onClick={() => handleBulkUpdate("category", cat.id)} className="cursor-pointer">
+            {/* Kategori Değiştir (Glassmorphic Inline Creation) */}
+            <div className="relative">
+                <CreatableCombobox
+                    options={[
+                        { label: "- Kategoriyi Temizle", value: "CLEAR", color: null, icon: null },
+                        ...localSalesCategories.map((c: any) => ({
+                            label: c.name,
+                            value: c.id,
+                            color: c.color,
+                            icon: c.icon
+                        }))
+                    ]}
+                    value={undefined}
+                    onChange={(val) => {
+                        if (!val) return;
+                        if (val === "CLEAR") {
+                            handleBulkUpdate("category", null);
+                        } else {
+                            handleBulkUpdate("category", val);
+                        }
+                    }}
+                    onInterceptCreate={(name) => {
+                        setQuickCategoryInitialName(name);
+                        setQuickCategoryOpen(true);
+                    }}
+                    searchPlaceholder="Kategori ara veya yarat..."
+                    createLabel="kategorisi oluştur"
+                    customTrigger={
+                        <Button variant="ghost" size="sm" className="h-9 px-3 text-zinc-600 gap-2 font-medium hover:bg-zinc-100/80 hover:text-zinc-900">
+                            <Tag className="w-3.5 h-3.5 text-muted-foreground" />
+                            Kategori
+                        </Button>
+                    }
+                    customRender={(opt) => {
+                        if (opt.value === "CLEAR") {
+                            return <div className="flex items-center gap-2 text-muted-foreground">- Kategoriyi Temizle</div>;
+                        }
+                        return (
                             <div
                                 className="flex items-center gap-2 px-2 py-1 rounded-md w-full"
                                 style={{
-                                    backgroundColor: `${cat.color || '#e2e8f0'}15`,
-                                    color: cat.color || '#475569',
-                                    borderColor: `${cat.color || '#e2e8f0'}30`,
+                                    backgroundColor: `${opt.color || '#e2e8f0'}15`,
+                                    color: opt.color || '#475569',
+                                    borderColor: `${opt.color || '#e2e8f0'}30`,
                                     borderWidth: '1px'
                                 }}
                             >
-                                <DynamicIcon name={cat.icon} className="size-3.5" />
-                                <span className="text-xs font-medium">{cat.name}</span>
+                                {opt.icon && <DynamicIcon name={opt.icon} className="size-3.5" />}
+                                <span className="text-xs font-medium">{opt.label}</span>
                             </div>
-                        </DropdownMenuItem>
-                    ))}
-                </DropdownMenuContent>
-            </DropdownMenu>
+                        );
+                    }}
+                />
+            </div>
 
-            {/* Sorumlu Değiştir */}
-            <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" className="h-10 px-3 text-zinc-600 font-medium text-sm">
-                        <User className="w-4 h-4 mr-2 text-muted-foreground" />
-                        Sorumlu Değiştir
-                    </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-[200px]">
-                    <DropdownMenuLabel>Sorumlu Seçin</DropdownMenuLabel>
-                    <DropdownMenuItem onClick={() => handleBulkUpdate("personnel", null)}>
-                        <div className="flex items-center gap-2 text-muted-foreground">
-                            - Sorumluyu Temizle
-                        </div>
-                    </DropdownMenuItem>
-                    {personnel.map((p) => (
-                        <DropdownMenuItem key={p.id} onClick={() => handleBulkUpdate("personnel", p.id)} className="cursor-pointer">
+            {/* Sorumlu Değiştir (Glassmorphic Inline Creation) */}
+            <div className="relative">
+                <CreatableCombobox
+                    options={[
+                        { label: "- Sorumluyu Temizle", value: "CLEAR", color: null, icon: null },
+                        ...localPersonnel.map((p: any) => ({
+                            label: p.name,
+                            value: p.id,
+                            color: p.color,
+                            icon: p.icon
+                        }))
+                    ]}
+                    value={undefined}
+                    onChange={(val) => {
+                        if (!val) return;
+                        if (val === "CLEAR") {
+                            handleBulkUpdate("personnel", null);
+                        } else {
+                            handleBulkUpdate("personnel", val);
+                        }
+                    }}
+                    onInterceptCreate={(name) => {
+                        setQuickPersonnelInitialName(name);
+                        setQuickPersonnelOpen(true);
+                    }}
+                    searchPlaceholder="Sorumlu ara veya yarat..."
+                    createLabel="adında personel ekle"
+                    customTrigger={
+                        <Button variant="ghost" size="sm" className="h-9 px-3 text-zinc-600 gap-2 font-medium hover:bg-zinc-100/80 hover:text-zinc-900">
+                            <User className="w-3.5 h-3.5 text-muted-foreground" />
+                            Sorumlu
+                        </Button>
+                    }
+                    customRender={(opt) => {
+                        if (opt.value === "CLEAR") {
+                            return <div className="flex items-center gap-2 text-muted-foreground">- Sorumluyu Temizle</div>;
+                        }
+                        return (
                             <div
                                 className="flex items-center gap-2 px-2 py-1 rounded-md w-full"
                                 style={{
-                                    backgroundColor: `${p.color || '#64748b'}15`,
-                                    color: p.color || '#475569',
-                                    borderColor: `${p.color || '#64748b'}30`,
+                                    backgroundColor: `${opt.color || '#64748b'}15`,
+                                    color: opt.color || '#475569',
+                                    borderColor: `${opt.color || '#64748b'}30`,
                                     borderWidth: '1px'
                                 }}
                             >
-                                <DynamicIcon name={p.icon} className="size-3.5" />
-                                <span className="text-xs font-medium">{p.name}</span>
+                                {opt.icon && <DynamicIcon name={opt.icon} className="size-3.5" />}
+                                <span className="text-xs font-medium">{opt.label}</span>
                             </div>
-                        </DropdownMenuItem>
-                    ))}
-                </DropdownMenuContent>
-            </DropdownMenu>
+                        );
+                    }}
+                />
+            </div>
 
-            <div className="w-[1px] h-8 bg-zinc-200 mx-1" />
+            <div className="w-px h-8 bg-border mx-1 shrink-0" />
 
             {/* Print */}
-            <Button variant="ghost" className="h-10 px-3 text-zinc-600 hover:text-zinc-900 text-sm" onClick={() => window.print()}>
-                <Printer className="w-4 h-4 mr-2" />
+            <Button variant="ghost" size="sm" className="h-9 px-3 text-zinc-600 gap-2 font-medium hover:bg-zinc-100/80 hover:text-zinc-900" onClick={() => window.print()}>
+                <Printer className="w-3.5 h-3.5 text-muted-foreground" />
                 Yazdır
             </Button>
-
-            <Button variant="ghost" className="h-10 px-3 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 text-sm" onClick={() => toast.info("Ödeme modülü yakında eklenecek.")}>
-                <CheckCircle className="w-4 h-4 mr-2" />
-                Tahsil Edildi
-            </Button>
+            {/* Ödeme Ekle */}
+            <div
+                title={isPaymentDisabled ? "Seçili faturalardan biri veya birkaçı zaten ödenmiş." : undefined}
+                className={cn(isPaymentDisabled && "cursor-not-allowed")}
+            >
+                <Button 
+                    variant="ghost" 
+                    size="sm" 
+                    className={cn(
+                        "h-9 px-3 gap-2 font-medium",
+                        isPaymentDisabled 
+                            ? "text-muted-foreground opacity-50 pointer-events-none" 
+                            : "text-rose-600 hover:text-rose-700 hover:bg-rose-50/80"
+                    )} 
+                    onClick={openOdeme}
+                    disabled={isPaymentDisabled}
+                >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Ödeme Ekle
+                </Button>
+            </div>
 
             {/* Vade Tarihi - Full Clone of Form UI */}
             <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" className="h-10 px-3 text-amber-600 hover:text-amber-700 hover:bg-amber-600/10 text-sm">
-                        <CalendarClock className="w-4 h-4 mr-2 text-amber-500" />
+                    <Button variant="ghost" size="sm" className="h-9 px-3 text-zinc-600 gap-2 font-medium hover:bg-zinc-100/80 hover:text-zinc-900">
+                        <CalendarClock className="w-3.5 h-3.5 text-muted-foreground" />
                         Vade Belirle
                     </Button>
                 </DropdownMenuTrigger>
@@ -296,10 +499,12 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
                 </DropdownMenuContent>
             </DropdownMenu>
 
+            <div className="flex-1" />
+
             {/* More Options */}
             <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="icon" className="h-10 w-10 text-zinc-600">
+                    <Button variant="ghost" size="icon" className="h-9 w-9 text-zinc-600 hover:bg-zinc-100/80">
                         <MoreHorizontal className="w-4 h-4" />
                     </Button>
                 </DropdownMenuTrigger>
@@ -316,7 +521,7 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
             </DropdownMenu>
 
             {/* Cancel Selection */}
-            <Button variant="ghost" size="icon" className="h-10 w-10 ml-auto text-muted-foreground hover:bg-zinc-100" onClick={() => setSelectedIds([])}>
+            <Button variant="ghost" size="icon" className="h-9 w-9 text-muted-foreground hover:bg-zinc-100/80 shrink-0" onClick={() => setSelectedIds([])}>
                 <X className="w-4 h-4" />
             </Button>
         </div>
@@ -328,11 +533,31 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
             <div className="flex items-center justify-between gap-4 h-14 min-h-[56px]">
                 {/* LEFT: Context Switcher (Filters OR Bulk Actions) */}
                 <div className="flex-1 min-w-0 flex items-center">
-                    {selectedIds.length > 0 ? (
-                        <BulkActionBar />
-                    ) : (
-                        <PurchaseInvoiceStatusTabs salesCategories={salesCategories} personnel={personnel} />
-                    )}
+                    <AnimatePresence mode="wait" initial={false}>
+                        {selectedIds.length > 0 ? (
+                            <motion.div
+                                key="bulk-bar"
+                                initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                                transition={{ duration: 0.25, ease: "easeOut" }}
+                                className="w-full sticky top-4 z-50"
+                            >
+                                <BulkActionBar />
+                            </motion.div>
+                        ) : (
+                            <motion.div
+                                key="status-tabs"
+                                initial={{ opacity: 0, y: 6 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: 6 }}
+                                transition={{ duration: 0.25, ease: "easeOut" }}
+                                className="w-full"
+                            >
+                                <PurchaseInvoiceStatusTabs salesCategories={salesCategories} personnel={personnel} />
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
                 </div>
 
                 {/* RIGHT: Search */}
@@ -365,24 +590,57 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
                                         </div>
                                     </div>
                                 </TableHead>
-                                <TableHead className="font-semibold text-zinc-900 text-[12px] px-3 w-[34%]">Tedarikçi &amp; Fatura</TableHead>
-                                <TableHead className="font-semibold text-zinc-900 text-[12px] px-3 w-[11%]">Fatura No</TableHead>
+                                <SortableHeader
+                                    label="Tedarikçi & Fatura"
+                                    sortKey="customer"
+                                    sortConfig={sortConfig}
+                                    onSort={handleSort}
+                                    className="font-semibold text-zinc-900 text-[12px] px-3 w-[34%]"
+                                />
+                                <SortableHeader
+                                    label="Fatura No"
+                                    sortKey="invoiceNumber"
+                                    sortConfig={sortConfig}
+                                    onSort={handleSort}
+                                    className="font-semibold text-zinc-900 text-[12px] px-3 w-[11%]"
+                                />
                                 <TableHead className="font-semibold text-zinc-900 text-[12px] px-3 w-[15%]">Kategori</TableHead>
-                                <TableHead className="font-semibold text-zinc-900 text-[12px] px-3 text-center w-[10%]">Düzenleme Tarihi</TableHead>
-                                <TableHead className="font-semibold text-zinc-900 text-[12px] px-3 text-center w-[10%]">Vade Tarihi</TableHead>
-                                <TableHead className="font-semibold text-zinc-900 text-[12px] px-3 text-right w-[10%]">Toplam</TableHead>
+                                <SortableHeader
+                                    label="Düzenleme Tarihi"
+                                    sortKey="date"
+                                    sortConfig={sortConfig}
+                                    onSort={handleSort}
+                                    align="center"
+                                    className="font-semibold text-zinc-900 text-[12px] px-3 w-[10%]"
+                                />
+                                <SortableHeader
+                                    label="Vade Tarihi"
+                                    sortKey="dueDate"
+                                    sortConfig={sortConfig}
+                                    onSort={handleSort}
+                                    align="center"
+                                    className="font-semibold text-zinc-900 text-[12px] px-3 w-[10%]"
+                                />
+                                <SortableHeader
+                                    label="Toplam"
+                                    sortKey="grandTotal"
+                                    sortConfig={sortConfig}
+                                    onSort={handleSort}
+                                    align="right"
+                                    className="font-semibold text-zinc-900 text-[12px] px-3 w-[10%]"
+                                />
                                 <TableHead className="font-semibold text-zinc-900 text-[12px] px-3 text-center w-[10%]">Durum</TableHead>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
-                            {invoices.length === 0 ? (
+                            {sortedInvoices.length === 0 ? (
                                 <TableRow>
                                     <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
                                         Henüz fatura oluşturulmamış.
                                     </TableCell>
                                 </TableRow>
                             ) : (
-                                invoices.map((invoice) => {
+                                sortedInvoices.map((invoice) => {
                                     const isSelected = selectedIds.includes(invoice.id);
                                     return (
                                         <TableRow
@@ -525,8 +783,36 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
                                                     )}
                                                 </div>
                                             </TableCell>
-                                            <TableCell className="text-right font-semibold text-sm text-zinc-900 py-1.5 px-3">
-                                                {formatCurrency(invoice.grandTotal)}
+                                            <TableCell className="text-right py-1.5 px-3">
+                                                {invoice.status === "PAID" ? (
+                                                    <span className="font-medium text-sm text-zinc-400">
+                                                        {formatCurrency(invoice.grandTotal)}
+                                                    </span>
+                                                ) : invoice.status === "PARTIAL" ? (
+                                                    <div className="flex flex-col items-end gap-[1px]">
+                                                        <div className="flex items-center justify-end w-full min-w-[140px]">
+                                                            <span className="font-semibold text-[13px] text-zinc-900 leading-none">
+                                                                {formatCurrency(invoice.remainingBalance ?? (invoice.grandTotal - (invoice.paidAmount ?? 0)))}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex items-center justify-between w-full mt-[2px]">
+                                                            <span className="text-[10px] text-muted-foreground/70 font-medium">Ödenen Tutar:</span>
+                                                            <span className="text-[10px] font-medium text-emerald-600/90 leading-none">
+                                                                {formatCurrency(invoice.paidAmount ?? 0)}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex items-center justify-between w-full">
+                                                            <span className="text-[10px] text-muted-foreground/70 font-medium">Toplam Tutar:</span>
+                                                            <span className="text-[10px] font-medium text-muted-foreground leading-none">
+                                                                {formatCurrency(invoice.grandTotal)}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    <span className="font-semibold text-sm text-zinc-900">
+                                                        {formatCurrency(invoice.grandTotal)}
+                                                    </span>
+                                                )}
                                             </TableCell>
                                             <TableCell className="text-center py-1.5 px-3">
                                                 {getStatusBadge(invoice.status)}
@@ -539,6 +825,40 @@ export function PurchaseInvoicesTable({ invoices, accounts, salesCategories = []
                     </Table>
                 </div>
             </div>
+
+            {/* Modals placed outside main container layout logic */}
+            <CategoryQuickCreateDialog
+                open={quickCategoryOpen}
+                onOpenChange={setQuickCategoryOpen}
+                initialName={quickCategoryInitialName}
+                type="EXPENSE"
+                onSuccess={(cat) => {
+                    setLocalSalesCategories((prev: any) => [...prev, { id: cat.id, name: cat.name, color: cat.color, icon: cat.icon }]);
+                    handleBulkUpdate("category", cat.id);
+                }}
+            />
+
+            <CategoryQuickCreateDialog
+                open={quickPersonnelOpen}
+                onOpenChange={setQuickPersonnelOpen}
+                initialName={quickPersonnelInitialName}
+                type="EMPLOYEE"
+                onSuccess={(cat) => {
+                    setLocalPersonnel((prev: any) => [...prev, { id: cat.id, name: cat.name, color: cat.color, icon: cat.icon }]);
+                    handleBulkUpdate("personnel", cat.id);
+                }}
+            />
+
+            <OdemeModal
+                open={odemeOpen}
+                onClose={() => setOdemeOpen(false)}
+                invoice={odemeInvoice}
+                accounts={accounts}
+                onSuccess={() => {
+                    setSelectedIds([]);
+                    router.refresh();
+                }}
+            />
         </div>
     );
 }

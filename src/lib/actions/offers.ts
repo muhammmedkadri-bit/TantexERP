@@ -6,6 +6,7 @@ import { z } from "zod";
 import { serialize } from "@/lib/utils/serialize";
 import { MovementType, OfferStatus, Prisma } from "@prisma/client";
 import { generateNextDocumentNumber } from "@/lib/actions/numbering";
+import { calculateDocumentTotals } from "@/lib/utils/math";
 
 const offerSchema = z.object({
     offerNumber: z.string().optional().or(z.literal("")),
@@ -34,6 +35,8 @@ const offerSchema = z.object({
     generalDiscount: z.number().min(0).default(0).optional(),
     generalDiscountType: z.string().default("PERCENT").optional(),
     notes: z.string().optional(),
+    categoryId: z.string().optional(),
+    personnelId: z.string().optional(),
     // Totals passed from form for record keeping
     subTotal: z.number().optional(),
     taxTotal: z.number().optional(),
@@ -101,27 +104,57 @@ export async function createOffer(data: any) {
                 finalNumber = await generateNextDocumentNumber("OFFER");
             }
 
-            // --- BACKEND RECALCULATION (Güvenlik / Data Integrity) ---
-            let calculatedSubTotal = 0;
-            let calculatedTaxTotal = 0;
+            // --- 2b. AUTO-CREATE INTERCEPTOR (Yeni Ürün Otomatik Yaratma) ---
+            // Free-text kalemler (productId "") gelirse, sistem veritabanında anında bir ürün yaratır
+            // ve onun ID'sini satıra enjekte eder. Foreign Key hatalarını önler.
+            const resolvedItems = await Promise.all(
+                validatedData.items.map(async (item) => {
+                    const mutableItem = { ...item };
 
-            validatedData.items.forEach(item => {
-                const quantity = Number(item.quantity) || 0;
-                const unitPrice = Number(item.unitPrice) || 0;
-                const taxRate = Number(item.taxRate) || 0;
+                    if (!mutableItem.productId || mutableItem.productId === "" || mutableItem.isNewProduct) {
+                        const nameSlug = mutableItem.productName
+                            .trim()
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]/g, "-")
+                            .slice(0, 20);
+                        const sku = `OTX-${crypto.randomUUID().split("-")[0].toUpperCase()}-${nameSlug}`;
 
-                const baseAmount = quantity * unitPrice;
-                const taxAmount = (baseAmount * taxRate) / 100;
+                        const newProduct = await tx.product.create({
+                            data: {
+                                name: mutableItem.productName.trim() || "İsimsiz Ürün",
+                                unit: mutableItem.unit ?? "Adet",
+                                purchasePrice: Number(mutableItem.unitPrice) || 0,
+                                sellingPrice: Number(mutableItem.unitPrice) || 0,
+                                taxRate: Number(mutableItem.taxRate) || 0,
+                                sku,
+                            },
+                        });
 
-                calculatedSubTotal += baseAmount;
-                calculatedTaxTotal += taxAmount;
+                        mutableItem.productId = newProduct.id;
+                    }
+
+                    return mutableItem;
+                })
+            );
+
+            // --- BACKEND RECALCULATION (ZERO-TRUST Server-Side Calculation - IFRS) ---
+            // Security: As in invoices, we NEVER trust financial totals coming from the client payload.
+            const calculatedServerTotals = calculateDocumentTotals({
+                ...validatedData,
+                generalDiscount: validatedData.generalDiscount || 0,
+                generalDiscountType: (validatedData.generalDiscountType || "PERCENT") as "PERCENT" | "AMOUNT",
+                tevkifatRate: validatedData.tevkifatRate || 0,
+                withholdingRate: validatedData.withholdingRate || 0,
+                items: resolvedItems // CALCULATE USING THE RESOLVED ITEMS
             });
 
-            const discountAmount = Number(validatedData.discountTotal) || 0;
-            const whAmount = Number(validatedData.withholdingAmount) || 0;
-            const tevkifatAmt = Number(validatedData.tevkifatAmount) || 0;
+            const calculatedSubTotal = Math.round((Number(calculatedServerTotals.subTotal) || 0) * 100) / 100;
+            const calculatedTaxTotal = Math.round((Number(calculatedServerTotals.taxTotal) || 0) * 100) / 100;
+            const calculatedGrandTotal = Math.round((Number(calculatedServerTotals.grandTotal) || 0) * 100) / 100;
 
-            const calculatedGrandTotal = calculatedSubTotal + calculatedTaxTotal - discountAmount - whAmount - tevkifatAmt;
+            const discountAmount = Math.round((Number(calculatedServerTotals.discountTotal) || 0) * 100) / 100;
+            const whAmount = Math.round((Number(calculatedServerTotals.withholdingAmount) || 0) * 100) / 100;
+            const tevkifatAmt = Math.round((Number(calculatedServerTotals.tevkifatAmount) || 0) * 100) / 100;
 
             // 3. Teklif ve Kalemlerini Oluşturma
             const offer = await tx.offer.create({
@@ -136,6 +169,8 @@ export async function createOffer(data: any) {
                     paymentTerms: validatedData.paymentTerms,
                     priceListId: validatedData.priceListId,
                     notes: validatedData.notes,
+                    salesCategoryId: validatedData.categoryId && validatedData.categoryId !== "none" ? validatedData.categoryId : null,
+                    personnelId: validatedData.personnelId && validatedData.personnelId !== "none" ? validatedData.personnelId : null,
 
                     // Toplamlar
                     subTotal: calculatedSubTotal,
@@ -150,35 +185,36 @@ export async function createOffer(data: any) {
                     generalDiscountType: validatedData.generalDiscountType,
 
                     items: {
-                        create: validatedData.items.map(item => {
-                            // Satır bazlı tutar hesaplamaları (DB zorunlu kıldığı için)
-                            const quantity = Number(item.quantity);
-                            const unitPrice = Number(item.unitPrice);
-                            const taxRate = Number(item.taxRate);
+                        create: resolvedItems.map(item => {
+                            // DATA PIPELINE FIX: JS Float Precision Guards Applied (To match Invoice behavior)
+                            const quantity = parseFloat(Number(item.quantity || 0).toFixed(2));
+                            const unitPrice = parseFloat(Number(item.unitPrice || 0).toFixed(2));
+                            const taxRate = parseFloat(Number(item.taxRate || 0).toFixed(2));
 
-                            // Not: Burada çok detaylı kuruş hesabı yerine basic Prisma create yapıyoruz. 
-                            // Hassas hesaplamalar formda yapılıp genel toplamlara yansıtıldı.
                             const baseAmount = quantity * unitPrice;
-                            const taxAmount = (baseAmount * taxRate) / 100;
-                            const totalAmount = baseAmount + taxAmount;
+                            const taxAmount = parseFloat(((baseAmount * taxRate) / 100).toFixed(2));
+                            const totalAmount = parseFloat((baseAmount + taxAmount).toFixed(2));
 
                             return {
-                                productId: item.productId,
+                                productId: item.productId!,
                                 quantity,
                                 unitPrice,
                                 taxRate,
                                 taxAmount,
                                 totalAmount,
-                                discount1: item.discount1,
+                                
+                                discount1: item.discount1 ? parseFloat(Number(item.discount1).toFixed(2)) : null,
                                 discount1Type: item.discount1Type,
-                                discount2: item.discount2,
+                                discount2: item.discount2 ? parseFloat(Number(item.discount2).toFixed(2)) : null,
                                 discount2Type: item.discount2Type,
-                                discount3: item.discount3,
+                                discount3: item.discount3 ? parseFloat(Number(item.discount3).toFixed(2)) : null,
                                 discount3Type: item.discount3Type,
-                                description: item.description,
-                                otv: item.otv,
+                                
+                                description: item.description || null,
+                                
+                                otv: item.otv ? parseFloat(Number(item.otv).toFixed(2)) : null,
                                 otvType: item.otvType,
-                                oiv: item.oiv,
+                                oiv: item.oiv ? parseFloat(Number(item.oiv).toFixed(2)) : null,
                                 oivType: item.oivType,
                             };
                         })
@@ -242,6 +278,11 @@ export async function convertOfferToInvoice(offerId: string) {
 
                     withholdingRate: offer.withholdingRate,
                     withholdingAmount: offer.withholdingAmount,
+
+                    generalDiscount: offer.generalDiscount,
+                    generalDiscountType: offer.generalDiscountType,
+                    tevkifatRate: offer.tevkifatRate,
+                    tevkifatAmount: offer.tevkifatAmount,
 
                     status: "UNPAID",
                     remainingBalance: offer.grandTotal,
@@ -318,8 +359,15 @@ export async function getOffers(filters: {
         const where: Prisma.OfferWhereInput = {};
 
         if (filters.status && filters.status !== "ALL") {
-            where.status = filters.status as any;
+            if (filters.status === "EXPIRED") {
+                // "Süresi Geçmiş" DB'de status değil; geçerlilik tarihi geçmiş ve hâlâ aktif olan teklifler
+                where.validUntil = { lt: new Date() };
+                where.status = { notIn: ["ACCEPTED", "CONVERTED", "CANCELLED"] as any };
+            } else {
+                where.status = filters.status as any;
+            }
         }
+
 
         if (filters.search) {
             where.OR = [
@@ -480,3 +528,64 @@ export async function updateOfferPersonnel(
         return { success: false, error: "Sorumlu kaydedilemedi. Lütfen tekrar deneyiniz." };
     }
 }
+
+// ─── Bulk Field Update (Category / Personnel / ValidUntil) ───────────────────
+
+export async function bulkUpdateOffers(
+    offerIds: string[],
+    data: {
+        salesCategoryId?: string | null;
+        personnelId?: string | null;
+        validUntil?: Date;
+    },
+): Promise<{ success: boolean; count?: number; error?: string }> {
+    if (!offerIds || offerIds.length === 0) {
+        return { success: false, error: "Hiç teklif seçilmedi." };
+    }
+
+    const updatePayload: Prisma.OfferUncheckedUpdateManyInput = {};
+
+    if ("salesCategoryId" in data) updatePayload.salesCategoryId = data.salesCategoryId;
+    if ("personnelId" in data) updatePayload.personnelId = data.personnelId;
+    if (data.validUntil !== undefined) updatePayload.validUntil = data.validUntil;
+
+    try {
+        const result = await prisma.offer.updateMany({
+            where: { id: { in: offerIds } },
+            data: updatePayload,
+        });
+
+        revalidatePath("/offers");
+        return { success: true, count: result.count };
+    } catch (error) {
+        console.error("[bulkUpdateOffers] Hata:", error);
+        return { success: false, error: "Toplu güncelleme başarısız oldu." };
+    }
+}
+
+// ─── Bulk Delete / Cancel ────────────────────────────────────────────────────
+
+export async function deleteOffersBulk(
+    offerIds: string[],
+): Promise<{ success: boolean; count?: number; error?: string }> {
+    if (!offerIds || offerIds.length === 0) {
+        return { success: false, error: "Hiç teklif seçilmedi." };
+    }
+
+    try {
+        // Only delete offers that are NOT already converted to an invoice
+        const result = await prisma.offer.deleteMany({
+            where: {
+                id: { in: offerIds },
+                convertedInvoiceId: null, // Guard: don't delete linked invoices
+            },
+        });
+
+        revalidatePath("/offers");
+        return { success: true, count: result.count };
+    } catch (error) {
+        console.error("[deleteOffersBulk] Hata:", error);
+        return { success: false, error: "Toplu silme başarısız oldu." };
+    }
+}
+

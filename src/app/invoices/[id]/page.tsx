@@ -12,11 +12,15 @@ type PaymentStatus = (typeof PaymentStatus)[keyof typeof PaymentStatus];
 import { getSalesCategories, getPersonnel } from "@/lib/actions/categories";
 import { format, isPast, startOfDay } from "date-fns";
 import { tr } from "date-fns/locale";
+import { calculateDocumentTotals, applyDiscount } from "@/lib/utils/math";
 import { Edit, Printer, Trash2, User, FileText, Hash, MoreHorizontal, IdCard, Building2, MapPin, Phone, Calendar, Tags, UserCircle, Package } from "lucide-react";
 import Link from "next/link";
 import { DynamicBackButton } from "@/components/dynamic-back-button";
 import { EditableCategory } from "@/components/invoices/editable-category";
 import { EditablePersonnel } from "@/components/invoices/editable-personnel";
+import { getAccounts } from "@/lib/actions/accounts";
+import { InvoiceDetailPaymentButton } from "@/components/invoices/invoice-detail-payment-button";
+import { PaymentTimeline } from "@/components/invoices/payment-timeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,10 +50,11 @@ export default async function InvoiceDetailPage({ params }: InvoiceDetailPagePro
     const { id } = await params;
 
     // Fetch invoice and supporting lists in parallel
-    const [invoice, salesCategories, personnelList] = await Promise.all([
+    const [invoice, salesCategories, personnelList, accounts] = await Promise.all([
         getInvoiceById(id),
         getSalesCategories(),
         getPersonnel(),
+        getAccounts(),
     ]);
 
     if (!invoice) {
@@ -90,27 +95,39 @@ export default async function InvoiceDetailPage({ params }: InvoiceDetailPagePro
         invoice.status !== PaymentStatus.PAID &&
         invoice.status !== PaymentStatus.CANCELLED;
 
-    // Calculate dynamic OTV and OIV totals since they aren't explicitly saved as fields on the Invoice model
-    let totalOtv = 0;
-    let totalOiv = 0;
-    if (invoice.items) {
-        invoice.items.forEach((item: any) => {
-            const qty = Number(item.quantity) || 0;
-            const price = Number(item.unitPrice) || 0;
-            let amountAfterDiscounts = qty * price;
-            
-            if (item.discount1 > 0) amountAfterDiscounts -= item.discount1Type === "PERCENT" ? (amountAfterDiscounts * item.discount1 / 100) : item.discount1;
-            if (item.discount2 > 0) amountAfterDiscounts -= item.discount2Type === "PERCENT" ? (amountAfterDiscounts * item.discount2 / 100) : item.discount2;
-            if (item.discount3 > 0) amountAfterDiscounts -= item.discount3Type === "PERCENT" ? (amountAfterDiscounts * item.discount3 / 100) : item.discount3;
+    // Dinamik olarak faturanın tüm matematiksel dökümünü Math helper ile elde et
+    // Prisma Decimal/Float kaynaklı tip sorunlarını önlemek için strict Number casting yapıyoruz.
+    const totals = calculateDocumentTotals({
+        items: (invoice.items || []).map((item: any) => ({
+            ...item,
+            quantity: Number(item.quantity) || 0,
+            unitPrice: Number(item.unitPrice) || 0,
+            taxRate: Number(item.taxRate) || 0,
+            discount1: Number(item.discount1) || 0,
+            discount1Type: (item.discount1Type as "PERCENT" | "AMOUNT") || "PERCENT",
+            discount2: Number(item.discount2) || 0,
+            discount2Type: (item.discount2Type as "PERCENT" | "AMOUNT") || "PERCENT",
+            discount3: Number(item.discount3) || 0,
+            discount3Type: (item.discount3Type as "PERCENT" | "AMOUNT") || "PERCENT",
+            otv: Number(item.otv) || 0,
+            otvType: (item.otvType as "PERCENT" | "AMOUNT") || "PERCENT",
+            oiv: Number(item.oiv) || 0,
+            oivType: (item.oivType as "PERCENT" | "AMOUNT") || "PERCENT",
+        })),
+        generalDiscount: Number((invoice as any).generalDiscount) || 0,
+        generalDiscountType: ((invoice as any).generalDiscountType as "PERCENT" | "AMOUNT") || "PERCENT",
+        withholdingRate: Number((invoice as any).withholdingRate) || 0,
+        tevkifatRate: Number((invoice as any).tevkifatRate) || 0,
+    });
 
-            if (item.otv > 0) {
-                totalOtv += item.otvType === "PERCENT" ? (amountAfterDiscounts * item.otv / 100) : item.otv;
-            }
-            if (item.oiv > 0) {
-                totalOiv += item.oivType === "PERCENT" ? (amountAfterDiscounts * item.oiv / 100) : item.oiv;
-            }
-        });
-    }
+    // UX Enhancement: Sütunların dinamik olarak gizlenmesi/gösterilmesi
+    const hasAnyDiscount = invoice.items?.some((item: any) => 
+        Number(item.discount1) > 0 || Number(item.discount2) > 0 || Number(item.discount3) > 0
+    ) ?? false;
+
+    const hasAnyAdditionalTax = invoice.items?.some((item: any) => 
+        Number(item.otv) > 0 || Number(item.oiv) > 0
+    ) ?? false;
 
     return (
         <div className="space-y-4">
@@ -224,8 +241,12 @@ export default async function InvoiceDetailPage({ params }: InvoiceDetailPagePro
                                         <TableHead className="text-left text-zinc-500 font-medium whitespace-nowrap h-10">Depo</TableHead>
                                         <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10">Miktar</TableHead>
                                         <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10">Birim Fiyat</TableHead>
-                                        <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10">İskonto</TableHead>
-                                        <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10">Ek Vergi</TableHead>
+                                        {hasAnyDiscount && (
+                                            <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10">İskonto</TableHead>
+                                        )}
+                                        {hasAnyAdditionalTax && (
+                                            <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10">Ek Vergi</TableHead>
+                                        )}
                                         <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10">KDV</TableHead>
                                         <TableHead className="text-right text-zinc-500 font-medium whitespace-nowrap h-10 pr-4 tabular-nums">Toplam</TableHead>
                                     </TableRow>
@@ -233,6 +254,12 @@ export default async function InvoiceDetailPage({ params }: InvoiceDetailPagePro
                                 <TableBody>
                                     {invoice.items && invoice.items.length > 0 ? (
                                         invoice.items.map((item: any) => {
+                                            // E-Fatura standartları gereği KDV'siz net satır toplamı hesaplanıyor
+                                            let netLineTotal = (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0);
+                                            netLineTotal = applyDiscount(netLineTotal, item.discount1, item.discount1Type);
+                                            netLineTotal = applyDiscount(netLineTotal, item.discount2, item.discount2Type);
+                                            netLineTotal = applyDiscount(netLineTotal, item.discount3, item.discount3Type);
+
                                             // Handle Discounts display
                                             let discountDisplay = "-";
                                             if (Number(item.discount1) > 0 || Number(item.discount2) > 0 || Number(item.discount3) > 0) {
@@ -267,77 +294,167 @@ export default async function InvoiceDetailPage({ params }: InvoiceDetailPagePro
                                                         {Number(item.quantity) || 0} <span className="text-muted-foreground text-xs ml-0.5">{item.product?.unit || item.unit || "Adet"}</span>
                                                     </TableCell>
                                                     <TableCell className="text-right font-medium text-foreground whitespace-nowrap py-3 tabular-nums">{formatCurrency(Number(item.unitPrice) || 0)}</TableCell>
-                                                    <TableCell className="text-right font-medium text-foreground whitespace-nowrap py-3 text-xs">{discountDisplay}</TableCell>
-                                                    <TableCell className="text-right font-medium text-muted-foreground whitespace-nowrap py-3 text-xs">{taxDisplay}</TableCell>
+                                                    {hasAnyDiscount && (
+                                                        <TableCell className="text-right font-medium text-foreground whitespace-nowrap py-3 text-xs">{discountDisplay}</TableCell>
+                                                    )}
+                                                    {hasAnyAdditionalTax && (
+                                                        <TableCell className="text-right font-medium text-muted-foreground whitespace-nowrap py-3 text-xs">{taxDisplay}</TableCell>
+                                                    )}
                                                     <TableCell className="text-right font-medium text-foreground whitespace-nowrap py-3">%{Number(item.taxRate) || 0}</TableCell>
-                                                    <TableCell className="text-right font-medium text-foreground whitespace-nowrap py-3 pr-4 tabular-nums">{formatCurrency(Number(item.totalAmount) || 0)}</TableCell>
+                                                    <TableCell className="text-right font-medium text-foreground whitespace-nowrap py-3 pr-4 tabular-nums">{formatCurrency(netLineTotal)}</TableCell>
                                                 </TableRow>
                                             );
                                         })
                                     ) : (
                                         <TableRow>
-                                            <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                                            <TableCell colSpan={6 + (hasAnyDiscount ? 1 : 0) + (hasAnyAdditionalTax ? 1 : 0)} className="h-24 text-center text-muted-foreground">
                                                 Kalem bulunamadı.
                                             </TableCell>
                                         </TableRow>
                                     )}
                                 </TableBody>
                             </Table>
-                            {/* Finansal Özet - inside the card, below the table */}
-                            <div className="px-0 pt-2 pb-6 flex flex-col items-end w-full">
-                                <div className="mt-4 pl-6 py-5 pr-4 rounded-lg border bg-zinc-50/50 w-fit min-w-[280px]">
+                            {/* Alt Bölüm: Notlar ve Finansal Özet Yan Yana */}
+                            <div className="flex flex-col md:flex-row items-end justify-between gap-6 p-6 border-t border-zinc-100">
+                                
+                                {/* SOL ALT: Notlar Kutusu */}
+                                <div className="w-full md:w-1/2 max-w-md">
+                                    {invoice.notes && (
+                                        <div className="rounded-lg border bg-muted/30 p-4 w-full">
+                                            <h4 className="flex items-center gap-2 text-sm font-medium text-muted-foreground mb-3">
+                                                <FileText className="w-4 h-4" />
+                                                Notlar
+                                            </h4>
+                                            <p className="text-sm text-zinc-700 whitespace-pre-wrap leading-relaxed">
+                                                {invoice.notes}
+                                            </p>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* SAĞ ALT: Finansal Özet Tablosu */}
+                                <div className="w-full md:w-fit min-w-[320px] rounded-lg border bg-zinc-50/50 p-5">
                                     <div className="flex flex-col space-y-3 w-full">
 
+                                        {/* 1. Ara Toplam — Her zaman görünür (ham liste fiyatı, iskontosuz) */}
                                         <div className="flex items-center justify-between gap-12 w-full text-sm">
                                             <span className="text-muted-foreground font-medium text-left flex-1">Ara Toplam</span>
-                                            <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(Number(invoice.subTotal) || 0)}</span>
+                                            <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(totals.rawSubTotal)}</span>
                                         </div>
 
-                                        {(Number(invoice.discountTotal) > 0) && (
+                                        {/* 2. Satır İskontoları — Sadece > 0 ise göster */}
+                                        {totals.lineDiscountTotal > 0 && (
                                             <div className="flex items-center justify-between gap-12 w-full text-sm">
-                                                <span className="text-muted-foreground font-medium text-left flex-1">İskontolar</span>
-                                                <span className="text-rose-600 tabular-nums font-medium text-right">-{formatCurrency(Number(invoice.discountTotal))}</span>
+                                                <span className="text-muted-foreground font-medium text-left flex-1">Satır İskontoları</span>
+                                                <span className="text-rose-600 tabular-nums font-medium text-right">
+                                                    -{formatCurrency(totals.lineDiscountTotal)}
+                                                </span>
                                             </div>
                                         )}
 
-                                        {totalOtv > 0 && (
+                                        {/* 2b. Genel İskonto — Sadece > 0 ise */}
+                                        {totals.generalDiscountAmount > 0 && (
                                             <div className="flex items-center justify-between gap-12 w-full text-sm">
-                                                <span className="text-muted-foreground font-medium text-left flex-1">ÖTV</span>
-                                                <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(totalOtv)}</span>
-                                            </div>
-                                        )}
-                                        
-                                        {totalOiv > 0 && (
-                                            <div className="flex items-center justify-between gap-12 w-full text-sm">
-                                                <span className="text-muted-foreground font-medium text-left flex-1">ÖİV</span>
-                                                <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(totalOiv)}</span>
+                                                <span className="text-muted-foreground font-medium text-left flex-1">
+                                                    {(invoice as any).generalDiscountType === "PERCENT"
+                                                        ? `Ara Toplam İnd. (%${Number((invoice as any).generalDiscount)})`
+                                                        : 'Ara Toplam İnd.'}
+                                                </span>
+                                                <span className="text-rose-600 tabular-nums font-medium text-right">-{formatCurrency(totals.generalDiscountAmount)}</span>
                                             </div>
                                         )}
 
-                                        <div className="flex items-center justify-between gap-12 w-full text-sm">
-                                            <span className="text-muted-foreground font-medium text-left flex-1">Toplam KDV</span>
-                                            <span className="text-muted-foreground tabular-nums font-medium text-right">{formatCurrency(Number(invoice.taxTotal) || 0)}</span>
-                                        </div>
+                                        {/* 3. Brüt Toplam — Sadece iskonto varsa görünür */}
+                                        {(totals.lineDiscountTotal > 0 || totals.generalDiscountAmount > 0) && (
+                                            <div className="flex items-center justify-between gap-12 w-full text-sm border-t pt-2">
+                                                <span className="text-muted-foreground font-bold text-left flex-1">Brüt Toplam</span>
+                                                <span className="tabular-nums font-bold text-right text-foreground">{formatCurrency(totals.netTaxBase)}</span>
+                                            </div>
+                                        )}
 
-                                        {(Number(invoice.withholdingAmount) > 0) && (
+                                        {/* ÖTV DÖKÜMÜ — her oran/tür ayrı satır */}
+                                        {totals.otvDetails.map((d, i) => (
+                                            <div key={`otv-${i}`} className="flex items-center justify-between gap-12 w-full text-sm">
+                                                <span className="text-muted-foreground font-medium text-left flex-1">
+                                                    {d.type === "PERCENT" ? `ÖTV (%${d.rate})` : `ÖTV (₺${d.rate} sabit)`}
+                                                </span>
+                                                <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(d.amount)}</span>
+                                            </div>
+                                        ))}
+
+                                        {/* ÖİV DÖKÜMÜ */}
+                                        {totals.oivDetails.map((d, i) => (
+                                            <div key={`oiv-${i}`} className="flex items-center justify-between gap-12 w-full text-sm">
+                                                <span className="text-muted-foreground font-medium text-left flex-1">
+                                                    {d.type === "PERCENT" ? `ÖİV (%${d.rate})` : `ÖİV (₺${d.rate} sabit)`}
+                                                </span>
+                                                <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(d.amount)}</span>
+                                            </div>
+                                        ))}
+
+                                        {/* KDV DÖKÜMÜ — her oran ayrı satır */}
+                                        {totals.taxDetails.map((d, i) => (
+                                            <div key={`kdv-${i}`} className="flex items-center justify-between gap-12 w-full text-sm">
+                                                <span className="text-muted-foreground font-medium text-left flex-1">KDV (%{d.rate})</span>
+                                                <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(d.amount)}</span>
+                                            </div>
+                                        ))}
+
+                                        {/* Toplam KDV özet — sadece birden fazla oran varsa */}
+                                        {totals.taxDetails.length > 1 && (
+                                            <div className="flex items-center justify-between gap-12 w-full text-sm border-t pt-1">
+                                                <span className="text-muted-foreground font-semibold text-left flex-1">Toplam KDV</span>
+                                                <span className="tabular-nums font-semibold text-right text-foreground">{formatCurrency(totals.taxTotal)}</span>
+                                            </div>
+                                        )}
+
+                                        {/* KDV yoksa sıfır satırı göster */}
+                                        {totals.taxDetails.length === 0 && (
                                             <div className="flex items-center justify-between gap-12 w-full text-sm">
-                                                <span className="text-muted-foreground font-medium text-left flex-1">Stopaj Kesintisi</span>
-                                                <span className="text-rose-600 tabular-nums font-medium text-right">-{formatCurrency(Number(invoice.withholdingAmount))}</span>
+                                                <span className="text-muted-foreground font-medium text-left flex-1">Toplam KDV</span>
+                                                <span className="tabular-nums font-medium text-right text-foreground">{formatCurrency(0)}</span>
+                                            </div>
+                                        )}
+
+                                        {/* Stopaj — Sadece > 0 ise (KDV dökümünden SONRA) */}
+                                        {totals.withholdingAmount > 0 && (
+                                            <div className="flex items-center justify-between gap-12 w-full text-sm">
+                                                <span className="text-muted-foreground font-medium text-left flex-1">
+                                                    {(invoice as any).withholdingRate
+                                                        ? `Stopaj (%${Number((invoice as any).withholdingRate)})`
+                                                        : 'Stopaj'}
+                                                </span>
+                                                <span className="text-rose-600 tabular-nums font-medium text-right">-{formatCurrency(totals.withholdingAmount)}</span>
+                                            </div>
+                                        )}
+
+                                        {/* KDV Tevkifatı — Sadece > 0 ise */}
+                                        {totals.tevkifatAmount > 0 && (
+                                            <div className="flex items-center justify-between gap-12 w-full text-sm">
+                                                <span className="text-muted-foreground font-medium text-left flex-1">
+                                                    {(invoice as any).tevkifatRate
+                                                        ? `Tevkifat (${Number((invoice as any).tevkifatRate)}/10)`
+                                                        : 'Tevkifat'}
+                                                </span>
+                                                <span className="text-rose-600 tabular-nums font-medium text-right">-{formatCurrency(totals.tevkifatAmount)}</span>
                                             </div>
                                         )}
 
                                         <Separator className="my-2 bg-zinc-100 w-full" />
 
+                                        {/* 9. Genel Toplam — Her zaman görünür */}
                                         <div className="flex items-center justify-between gap-12 w-full pt-1">
                                             <span className="text-lg font-bold text-zinc-900 text-left flex-1">Genel Toplam</span>
                                             <span className="text-lg font-bold text-zinc-900 tabular-nums text-right tracking-tight">
-                                                {formatCurrency(Number(invoice.grandTotal) || 0)}
+                                                {formatCurrency(totals.grandTotal)}
                                             </span>
                                         </div>
 
                                     </div>
                                 </div>
+
                             </div>
+
                         </div>
                     </Card>
                 </div>
@@ -346,15 +463,20 @@ export default async function InvoiceDetailPage({ params }: InvoiceDetailPagePro
                 <div className="lg:col-span-1 flex flex-col gap-6">
                     {/* Müşteri Kartı */}
                     <Card className="shadow-sm border-zinc-200">
-                        <CardHeader className="pb-3 border-b border-zinc-100 bg-zinc-50/50">
-                            <CardTitle className="text-zinc-600 text-base font-semibold flex items-center">
+                        <CardHeader className="pb-3 border-b border-zinc-100 bg-zinc-50/50 flex flex-row items-center justify-between space-y-0">
+                            <CardTitle className="text-zinc-600 text-base font-semibold flex items-center mt-0">
                                 <User className="h-4 w-4 mr-2" />
                                 Müşteri Bilgileri
                             </CardTitle>
                         </CardHeader>
                         <CardContent className="pt-4 space-y-4">
-                            <div className="flex flex-col gap-1">
-                                <span className="font-semibold text-lg text-zinc-900">{invoice.contact?.name || "-"}</span>
+                            <div className="flex flex-col gap-3">
+                                <div className="flex justify-start">
+                                    <div className="p-2.5 bg-zinc-100/80 rounded-xl border border-zinc-200/50">
+                                        <Building2 className="w-5 h-5 text-zinc-600" />
+                                    </div>
+                                </div>
+                                <span className="font-semibold text-lg text-zinc-900 leading-tight">{invoice.contact?.name || "-"}</span>
                             </div>
 
                             <div className="grid grid-cols-2 gap-y-3 gap-x-4 text-sm mt-4">
@@ -379,8 +501,18 @@ export default async function InvoiceDetailPage({ params }: InvoiceDetailPagePro
                                     <span className="font-medium text-foreground">{invoice.contact?.phone || "-"}</span>
                                 </div>
                             </div>
+
+                            <div className="pt-2">
+                                <InvoiceDetailPaymentButton invoice={invoice} accounts={accounts} />
+                            </div>
                         </CardContent>
                     </Card>
+
+                    <PaymentTimeline 
+                        grandTotal={invoice.grandTotal} 
+                        financialMovements={invoice.financialMovements || []} 
+                        type="SALE" 
+                    />
 
                 </div>
 

@@ -4,7 +4,7 @@ import { ColumnDef } from "@tanstack/react-table"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Button } from "@/components/ui/button"
-import { ArrowUpDown, AlertTriangle, Package } from "lucide-react"
+import { AlertTriangle, Package, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react"
 import Link from "next/link"
 
 export type Product = {
@@ -22,6 +22,47 @@ const formatCurrency = (value: any) => {
         style: "currency",
         currency: "TRY",
     }).format(Number(value))
+}
+
+function SortableColumnHeader({
+    column,
+    title,
+    align = "left",
+}: {
+    column: any;
+    title: string;
+    align?: "left" | "right" | "center";
+}) {
+    const isSorted = column.getIsSorted();
+    const Icon = isSorted === "asc"
+        ? ChevronUp
+        : isSorted === "desc"
+            ? ChevronDown
+            : ChevronsUpDown;
+
+    const containerClasses = align === "right"
+        ? "flex items-center justify-end gap-1.5"
+        : align === "center"
+            ? "flex items-center justify-center gap-1.5"
+            : "flex items-center justify-start gap-1.5";
+
+    return (
+        <div
+            className={`cursor-pointer select-none group transition-colors duration-200 ${
+                isSorted ? "text-sky-500 font-medium" : "text-muted-foreground hover:text-foreground"
+            }`}
+            onClick={() => column.toggleSorting(isSorted === "asc")}
+        >
+            <div className={containerClasses}>
+                {title}
+                <Icon
+                    className={`h-3.5 w-3.5 transition-opacity ${
+                        isSorted ? "opacity-100" : "opacity-30 group-hover:opacity-60"
+                    }`}
+                />
+            </div>
+        </div>
+    );
 }
 
 export const columns: ColumnDef<Product>[] = [
@@ -74,16 +115,7 @@ export const columns: ColumnDef<Product>[] = [
         header: ({ column }) => (
             // Sol boşluğu tamamen sıfırla (pl-0)
             <div className="pl-0 text-left">
-                <div className="flex items-center">
-                    <Button
-                        variant="ghost"
-                        onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
-                        className="p-0 hover:bg-transparent font-medium h-auto"
-                    >
-                        Ürün / Hizmet
-                        <ArrowUpDown className="ml-2 h-3 w-3 opacity-50" />
-                    </Button>
-                </div>
+                <SortableColumnHeader column={column} title="Ürün / Hizmet" />
             </div>
         ),
         cell: ({ row }) => {
@@ -118,7 +150,7 @@ export const columns: ColumnDef<Product>[] = [
     },
     {
         accessorKey: "purchasePrice",
-        header: () => <div className="text-right">Alış Fiyatı</div>,
+        header: ({ column }) => <SortableColumnHeader column={column} title="Alış Fiyatı" align="right" />,
         cell: ({ row }) => {
             const amount = parseFloat(row.getValue("purchasePrice"))
             if (isNaN(amount)) return <div className="text-right text-muted-foreground">-</div>
@@ -128,7 +160,7 @@ export const columns: ColumnDef<Product>[] = [
     },
     {
         accessorKey: "sellingPrice",
-        header: () => <div className="text-right">Satış Fiyatı</div>,
+        header: ({ column }) => <SortableColumnHeader column={column} title="Satış Fiyatı" align="right" />,
         cell: ({ row }) => {
             const amount = parseFloat(row.getValue("sellingPrice"))
             return <div className="text-right font-medium">{formatCurrency(amount)}</div>
@@ -138,15 +170,8 @@ export const columns: ColumnDef<Product>[] = [
         accessorKey: "currentStock",
         header: ({ column }) => {
             return (
-                <div className="flex justify-end">
-                    <Button
-                        variant="ghost"
-                        onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
-                        className="-mr-4"
-                    >
-                        Mevcut Stok
-                        <ArrowUpDown className="ml-2 h-4 w-4" />
-                    </Button>
+                <div className="flex justify-end pr-0">
+                    <SortableColumnHeader column={column} title="Mevcut Stok" align="right" />
                 </div>
             )
         },

@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { serialize } from "@/lib/utils/serialize";
 import { MovementType, Prisma } from "@prisma/client";
+import { getPaymentThreshold } from "@/lib/utils/payment-utils";
 
 // Runtime-safe PaymentStatus const (see invoices.ts for full explanation)
 const PaymentStatus = {
@@ -45,7 +46,9 @@ export async function addPayment(data: z.infer<typeof paymentSchema>) {
                     invoiceNumber: true,
                     contactId: true,
                     grandTotal: true,
-                    type: true, // Need type to determine direction
+                    type: true,
+                    status: true,
+                    currency: true,
                 }
             });
 
@@ -76,10 +79,14 @@ export async function addPayment(data: z.infer<typeof paymentSchema>) {
                 0
             );
             const remainingBalance = Number(invoice.grandTotal) - totalPaid;
+            const threshold = getPaymentThreshold(invoice.currency);
+
+            if (remainingBalance <= threshold || invoice.status === "PAID") {
+                throw new Error("Bu faturanın kalan borcu bulunmamaktadır, ödeme eklenemez.");
+            }
 
             // Validate payment amount
-            // Allow 0.01 float tolerance
-            if (amount > remainingBalance + 0.01) {
+            if (amount > remainingBalance + threshold) {
                 throw new Error(
                     `Ödeme tutarı kalan bakiyeden (${remainingBalance.toFixed(2)}) fazla olamaz`
                 );
@@ -100,6 +107,17 @@ export async function addPayment(data: z.infer<typeof paymentSchema>) {
                     date: date,
                     description: paymentDescription,
                 } satisfies Prisma.FinancialMovementUncheckedCreateInput,
+            });
+
+            // --- SYNC ACCOUNT BALANCE ---
+            // SALE (Tahsilat): Para kasaya GİRİYOR → bakiye artar (+)
+            // PURCHASE (Ödeme): Para kasadan ÇIKIYOR → bakiye azalır (-)
+            const accountBalanceChange = isPurchase ? -amount : amount;
+            await tx.account.update({
+                where: { id: accountId },
+                data: {
+                    balance: { increment: accountBalanceChange }
+                }
             });
 
             // --- SYNC INVOICE STATUS & BALANCES ---

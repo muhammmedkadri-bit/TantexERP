@@ -1,10 +1,6 @@
 import { Suspense } from "react";
-import Link from "next/link";
-import { Plus } from "lucide-react";
+import { AnimatedButton } from "@/components/ui/animated-button";
 import { OffersTable } from "@/components/offers/offers-table";
-import { OfferStatusTabs } from "@/components/offers/offer-status-tabs";
-import { OfferSearchBar } from "@/components/offers/offer-search-bar";
-import { Button } from "@/components/ui/button";
 import { getOffers } from "@/lib/actions/offers";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 
@@ -21,6 +17,7 @@ export default async function OffersPage({
     const limit = 10;
 
     const offersData = await getOffers({ status, search, page: currentPage, limit });
+
     const { offers, totalPages } = offersData;
 
     return (
@@ -33,11 +30,7 @@ export default async function OffersPage({
                     </p>
                 </div>
                 <div className="flex items-center gap-2">
-                    <Button asChild size="lg" className="h-11 font-medium bg-zinc-900 hover:bg-zinc-800 text-white shadow-lg shadow-zinc-200/50 border-none transition-all duration-300">
-                        <Link href="/offers/new">
-                            <Plus className="mr-2 h-4 w-4" /> Yeni Teklif Ekle
-                        </Link>
-                    </Button>
+                    <AnimatedButton label="Yeni Teklif Ekle" href="/offers/new" variant="blue-glass" />
                 </div>
             </div>
 

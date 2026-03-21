@@ -21,10 +21,12 @@ interface OfferStatusBadgeProps {
 
 const STATUS_OPTIONS = [
     { value: "DRAFT", label: "Taslak", className: "bg-gray-100 text-gray-700 border-gray-200" },
-    { value: "SENT", label: "Gönderildi", className: "bg-blue-100 text-blue-700 border-blue-200" },
-    { value: "ACCEPTED", label: "Kabul Edildi", className: "bg-green-100 text-green-700 border-green-200" },
-    { value: "REJECTED", label: "Reddedildi", className: "bg-red-100 text-red-700 border-red-200" },
-    { value: "EXPIRED", label: "Süresi Doldu", className: "bg-orange-100 text-orange-700 border-orange-200" },
+    { value: "SENT", label: "Cevap Bekleyen", className: "bg-orange-100 text-orange-700 border-orange-200" },
+    { value: "ACCEPTED", label: "Onaylanan", className: "bg-blue-100 text-blue-700 border-blue-200" },
+    { value: "REJECTED", label: "Reddedilen", className: "bg-red-100 text-red-700 border-red-200" },
+    { value: "CANCELLED", label: "İptal Edilen", className: "bg-red-100 text-red-700 border-red-200" },
+    { value: "CONVERTED", label: "Faturalanan", className: "bg-green-100 text-green-700 border-green-200" },
+    { value: "EXPIRED", label: "Süresi Geçmiş", className: "bg-red-100 text-red-700 border-red-200" },
 ];
 
 export function OfferStatusBadge({ offerId, currentStatus }: OfferStatusBadgeProps) {

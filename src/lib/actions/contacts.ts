@@ -206,12 +206,21 @@ export async function createContact(data: z.infer<typeof contactSchema>) {
     }
 
     try {
-        await prisma.contact.create({
+        const newContact = await prisma.contact.create({
             data: validatedFields.data,
         });
 
         revalidatePath("/contacts");
-        return { success: true };
+
+        // ⚠️ Network Boundary Guard: Prisma Decimal objects cannot cross the Server→Client boundary.
+        // Convert all Decimal fields to plain Number before returning.
+        const plainContact = {
+            ...newContact,
+            openingBalance: Number(newContact.openingBalance ?? 0),
+            currentBalance: Number(newContact.currentBalance ?? 0),
+        };
+
+        return { success: true, contact: plainContact };
     } catch (error) {
         console.error("Failed to create contact:", error);
         return { error: "Cari oluşturulurken bir hata oluştu." };

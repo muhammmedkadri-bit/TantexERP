@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "db:reset": "rm -rf .next && npx prisma db push --force-reset && npx prisma generate && npx tsx scripts/reset-database.ts && npx tsx scripts/apply-triggers.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

@@ -5,6 +5,7 @@ import { InvoicesTable } from "@/components/invoices/invoices-table";
 import { InvoiceStatusTabs } from "@/components/invoices/invoice-status-tabs";
 import { InvoiceSearchBar } from "@/components/invoices/invoice-search-bar";
 import { Button } from "@/components/ui/button";
+import { AnimatedButton } from "@/components/ui/animated-button";
 import { getInvoices } from "@/lib/actions/invoices";
 import { getSalesCategories, getPersonnel } from "@/lib/actions/categories";
 import { getAccounts } from "@/lib/actions/accounts";
@@ -57,11 +58,7 @@ export default async function InvoicesPage({
                     </p>
                 </div>
                 <div className="flex items-center gap-2">
-                    <Button asChild size="lg" className="h-11 font-medium bg-zinc-900 hover:bg-zinc-800 text-white shadow-lg shadow-zinc-200/50 border-none transition-all duration-300">
-                        <Link href="/invoices/new">
-                            <Plus className="mr-2 h-4 w-4" /> Yeni Fatura Ekle
-                        </Link>
-                    </Button>
+                    <AnimatedButton label="Yeni Fatura Ekle" href="/invoices/new" variant="emerald-glass" />
                 </div>
             </div>
 

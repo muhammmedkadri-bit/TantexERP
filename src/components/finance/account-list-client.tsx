@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, MoreHorizontal, Filter, CreditCard, Wallet, Building2, Copy } from "lucide-react";
+import { Plus, Search, MoreHorizontal, Filter, CreditCard, Wallet, Building2, Copy, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -36,23 +36,105 @@ interface AccountListClientProps {
     initialAccounts: any[];
 }
 
+// ─── Sortable Header ──────────────────────────────────────────────────────────
+
+function SortableHeader({
+    label,
+    sortKey,
+    sortConfig,
+    onSort,
+    className,
+    align = "left",
+}: {
+    label: string | React.ReactNode;
+    sortKey: string;
+    sortConfig: { key: string; direction: "asc" | "desc" };
+    onSort: (key: string) => void;
+    className?: string;
+    align?: "left" | "right" | "center";
+}) {
+    const isActive = sortConfig.key === sortKey;
+    const Icon = isActive
+        ? sortConfig.direction === "asc"
+            ? ChevronUp
+            : ChevronDown
+        : ChevronsUpDown;
+
+    const containerClasses = align === "right"
+        ? "flex items-center justify-end gap-1.5"
+        : align === "center"
+            ? "flex items-center justify-center gap-1.5"
+            : "flex items-center justify-start gap-1.5";
+
+    const safeClassName = className ? className.replace(/text-zinc-\d+/g, "") : "";
+
+    return (
+        <TableHead
+            className={`cursor-pointer select-none group transition-colors duration-200 ${
+                isActive ? "text-orange-500" : "text-muted-foreground hover:text-foreground"
+            } ${safeClassName}`}
+            onClick={() => onSort(sortKey)}
+        >
+            <div className={containerClasses}>
+                {label}
+                <Icon
+                    className={`h-3.5 w-3.5 transition-opacity ${
+                        isActive ? "opacity-100" : "opacity-30 group-hover:opacity-60"
+                    }`}
+                />
+            </div>
+        </TableHead>
+    );
+}
+
 export function AccountListClient({ initialAccounts }: AccountListClientProps) {
     const router = useRouter();
     const [searchQuery, setSearchQuery] = useState("");
     const [typeFilter, setTypeFilter] = useState("ALL");
     const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
 
-    // Filter Logic
-    const filteredAccounts = initialAccounts.filter(account => {
-        const matchesSearch =
-            account.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            account.iban?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            account.currency.toLowerCase().includes(searchQuery.toLowerCase());
-
-        const matchesType = typeFilter === "ALL" || account.type === typeFilter;
-
-        return matchesSearch && matchesType;
+    // Sorting State
+    const [sortConfig, setSortConfig] = useState<{ key: string; direction: "asc" | "desc" }>({
+        key: "name",
+        direction: "asc"
     });
+
+    const handleSort = (key: string) => {
+        setSortConfig(current => ({
+            key,
+            direction: current.key === key && current.direction === "asc" ? "desc" : "asc"
+        }));
+    };
+
+    // Filter and Sort Logic
+    const sortedAccounts = useMemo(() => {
+        const filtered = initialAccounts.filter(account => {
+            const matchesSearch =
+                account.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                account.iban?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                account.currency.toLowerCase().includes(searchQuery.toLowerCase());
+
+            const matchesType = typeFilter === "ALL" || account.type === typeFilter;
+
+            return matchesSearch && matchesType;
+        });
+
+        filtered.sort((a, b) => {
+            const direction = sortConfig.direction === "asc" ? 1 : -1;
+            switch (sortConfig.key) {
+                case "name":
+                    return direction * (a.name || "").localeCompare(b.name || "");
+                case "bankName":
+                    return direction * (a.bankName || "").localeCompare(b.bankName || "");
+                case "balance":
+                    return direction * ((Number(a.balance) || 0) - (Number(b.balance) || 0));
+                default:
+                    return 0;
+            }
+        });
+
+        return filtered;
+    }, [initialAccounts, searchQuery, typeFilter, sortConfig]);
 
     const copyToClipboard = (text: string) => {
         navigator.clipboard.writeText(text);
@@ -123,23 +205,41 @@ export function AccountListClient({ initialAccounts }: AccountListClientProps) {
                 <Table>
                     <TableHeader className="bg-muted/30">
                         <TableRow>
-                            <TableHead className="w-[300px]">Hesap İsmi</TableHead>
-                            <TableHead>Banka / Şube</TableHead>
+                            <SortableHeader
+                                label="Hesap İsmi"
+                                sortKey="name"
+                                sortConfig={sortConfig}
+                                onSort={handleSort}
+                                className="w-[300px]"
+                            />
+                            <SortableHeader
+                                label="Banka / Şube"
+                                sortKey="bankName"
+                                sortConfig={sortConfig}
+                                onSort={handleSort}
+                            />
                             <TableHead>IBAN</TableHead>
                             <TableHead>Döviz</TableHead>
-                            <TableHead className="text-right">Güncel Bakiye</TableHead>
+                            <SortableHeader
+                                label="Güncel Bakiye"
+                                sortKey="balance"
+                                sortConfig={sortConfig}
+                                onSort={handleSort}
+                                align="right"
+                                className="text-right"
+                            />
                             <TableHead className="w-[50px]"></TableHead>
                         </TableRow>
                     </TableHeader>
                     <TableBody>
-                        {filteredAccounts.length === 0 ? (
+                        {sortedAccounts.length === 0 ? (
                             <TableRow>
                                 <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
                                     Hesap bulunamadı.
                                 </TableCell>
                             </TableRow>
                         ) : (
-                            filteredAccounts.map((account) => (
+                            sortedAccounts.map((account) => (
                                 <TableRow
                                     key={account.id}
                                     className="cursor-pointer hover:bg-muted/30 transition-colors"

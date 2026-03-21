@@ -127,3 +127,70 @@ export async function getSalesCategories() {
 export async function getPersonnel() {
     return getCategoriesByType("EMPLOYEE");
 }
+
+export async function createSalesCategory(name: string, color?: string, icon?: string) {
+    try {
+        const category = await db.category.create({
+            data: {
+                name,
+                type: "SALE",
+                color: color || "#94a3b8", // Default slate color
+                icon: icon || "Tag"
+            }
+        });
+        
+        revalidatePath("/invoices");
+        return { id: category.id, name: category.name, color: category.color, icon: category.icon };
+    } catch (error: any) {
+        console.error("Satış kategorisi hızlı oluşturulurken hata:", error);
+        if (error.code === "P2002") {
+            throw new Error("Bu isimde bir kategori zaten mevcut.");
+        }
+        throw new Error("Kategori oluşturulamadı.");
+    }
+}
+
+export async function createExpenseCategory(name: string, color?: string, icon?: string) {
+    try {
+        const category = await db.category.create({
+            data: {
+                name,
+                type: "EXPENSE",
+                color: color || "#f43f5e", // Default rose color
+                icon: icon || "Tag"
+            }
+        });
+        
+        revalidatePath("/invoices");
+        revalidatePath("/expenses/invoices");
+        return { id: category.id, name: category.name, color: category.color, icon: category.icon };
+    } catch (error: any) {
+        console.error("Gider/Alış kategorisi hızlı oluşturulurken hata:", error);
+        if (error.code === "P2002") {
+            throw new Error("Bu isimde bir kategori zaten mevcut.");
+        }
+        throw new Error("Kategori oluşturulamadı.");
+    }
+}
+
+export async function createPersonnel(name: string, color?: string, icon?: string) {
+    try {
+        const personnel = await db.category.create({
+            data: {
+                name,
+                type: "EMPLOYEE",
+                color: color || "#64748b", // Default color
+                icon: icon || "User"
+            }
+        });
+        
+        revalidatePath("/invoices");
+        return { id: personnel.id, name: personnel.name, color: personnel.color, icon: personnel.icon };
+    } catch (error: any) {
+        console.error("Personel hızlı oluşturulurken hata:", error);
+        if (error.code === "P2002") {
+            throw new Error("Bu isimde bir personel zaten mevcut.");
+        }
+        throw new Error("Personel oluşturulamadı.");
+    }
+}

@@ -12,7 +12,14 @@ export default async function WarehouseDetailPage({ params }: { params: Promise<
         return <div className="p-6">Depo bulunamadı.</div>;
     }
 
-    const totalWarehouses = allWarehouses.length;
+    // Filter out the current warehouse so transfer target list only shows others
+    const otherWarehouses = allWarehouses.filter((w: any) => w.id !== id);
 
-    return <WarehouseDetailClient warehouse={warehouse} totalWarehouses={totalWarehouses} />;
+    return (
+        <WarehouseDetailClient
+            warehouse={warehouse}
+            totalWarehouses={allWarehouses.length}
+            otherWarehouses={otherWarehouses}
+        />
+    );
 }

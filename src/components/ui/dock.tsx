@@ -72,7 +72,7 @@ const dockItems: DockItem[] = [
         icon: Wallet,
         href: "/expenses",
         isExpandable: true,
-        activeRoutes: ["/expenses"],
+        activeRoutes: ["/expenses", "/expenses/vendors"],
     },
     {
         title: "Stok & Ürünler",
@@ -140,7 +140,7 @@ const expensesMenuItems: MenuItem[] = [
     {
         title: "Tedarikçiler",
         icon: Users,
-        href: "/contacts?type=VENDOR",
+        href: "/expenses/vendors",
         description: "Tedarikçi listesi",
     },
     {
@@ -260,12 +260,26 @@ interface DockIconProps {
 function ExpensesDockIcon({ item, mouseX, onOpenChange, isLocked }: DockIconProps) {
     const ref = useRef<HTMLDivElement>(null);
     const pathname = usePathname();
+    const searchParams = useSearchParams();
     const [open, setOpen] = useState(false);
 
     const isActive = item.activeRoutes?.some(route => {
         if (route === "/") return pathname === "/";
         return pathname.startsWith(route);
     }) ?? false;
+
+    const isMenuItemActive = (href: string) => {
+        if (href.includes("?")) {
+            const [path, query] = href.split("?");
+            const queryParams = new URLSearchParams(query);
+            let allParamsMatch = true;
+            queryParams.forEach((value, key) => {
+                if (searchParams.get(key) !== value) allParamsMatch = false;
+            });
+            return pathname === path && allParamsMatch;
+        }
+        return pathname === href || pathname.startsWith(href + "/");
+    };
 
     const handleOpenChange = (isOpen: boolean) => {
         setOpen(isOpen);
@@ -325,7 +339,7 @@ function ExpensesDockIcon({ item, mouseX, onOpenChange, isLocked }: DockIconProp
                                 key={menuItem.title}
                                 href={menuItem.href}
                                 onClick={() => handleOpenChange(false)}
-                                className={`flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors ${pathname === menuItem.href ? "bg-primary/10 text-primary" : "hover:bg-muted"}`}
+                                className={`flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors ${isMenuItemActive(menuItem.href) ? "bg-primary/10 text-primary" : "hover:bg-muted"}`}
                             >
                                 <menuItem.icon className="size-4" />
                                 <div className="flex-1">

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 import { PurchaseInvoicesTable } from "@/components/expenses/purchase-invoices-table";
 import { Button } from "@/components/ui/button";
+import { AnimatedButton } from "@/components/ui/animated-button";
 import { getInvoices } from "@/lib/actions/invoices";
 import { getCategoriesByType } from "@/lib/actions/categories";
 import { getAccounts } from "@/lib/actions/accounts";
@@ -55,11 +56,7 @@ export default async function ExpensesInvoicesPage({
                     </p>
                 </div>
                 <div className="flex items-center gap-2">
-                    <Button asChild size="lg" className="h-11 font-medium bg-zinc-900 hover:bg-zinc-800 text-white shadow-lg shadow-zinc-200/50 border-none transition-all duration-300">
-                        <Link href="/expenses/invoices/new">
-                            <Plus className="mr-2 h-4 w-4" /> Yeni Alış Faturası
-                        </Link>
-                    </Button>
+                    <AnimatedButton label="Yeni Alış Faturası" href="/expenses/invoices/new" variant="red-glass" />
                 </div>
             </div>
 
